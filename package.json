@@ -1,0 +1,67 @@
+{
+  "name": "red-chalk",
+  "version": "0.1.0",
+  "description": "Deterministic, agent-native verification CLI for TypeScript apps and web frontends.",
+  "type": "module",
+  "packageManager": "pnpm@12.31.0",
+  "license": "MIT",
+  "author": "strange-developer",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/strange-developer/red-chalk.git"
+  },
+  "homepage": "https://github.com/strange-developer/red-chalk#readme",
+  "bugs": {
+    "url": "https://github.com/strange-developer/red-chalk/issues"
+  },
+  "keywords": [
+    "cli",
+    "verification",
+    "static-analysis",
+    "typescript",
+    "linter",
+    "agent-native"
+  ],
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "bin": {
+    "red-chalk": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "docs:gen": "node scripts/generate-docs.ts",
+    "docs:check": "node scripts/generate-docs.ts --check"
+  },
+  "peerDependencies": {
+    "playwright": ">=1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "playwright": {
+      "optional": true
+    }
+  },
+  "dependencies": {
+    "citty": "^0.2.2",
+    "jiti": "^2.7.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsdown": "^0.23.13",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

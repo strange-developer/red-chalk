@@ -1,0 +1,65 @@
+name: PR Policy
+
+on:
+  pull_request:
+    types:
+      - opened
+      - edited
+      - synchronize
+      - reopened
+
+permissions: {}
+
+jobs:
+  policy:
+    name: Enforce PR policy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Require repository owner PR author
+        env:
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          if [ "$PR_AUTHOR" != "$REPO_OWNER" ]; then
+            echo "::error::PR author '$PR_AUTHOR' is not the repository owner '$REPO_OWNER'."
+            exit 1
+          fi
+
+      - name: Enforce Conventional Commits PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-zA-Z0-9._/-]+\))?!?: .+'
+          if ! printf '%s\n' "$PR_TITLE" | grep -Eq "$pattern"; then
+            echo "::error::PR title does not follow Conventional Commits: $PR_TITLE"
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require docs and tests updates when src/rules/ changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          changed_files="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
+          if printf '%s\n' "$changed_files" | grep -q '^src/rules/'; then
+            missing=0
+            if ! printf '%s\n' "$changed_files" | grep -qx 'docs/rules.md'; then
+              echo "::error::Changes under src/rules/ must also update docs/rules.md (run pnpm docs:gen)."
+              missing=1
+            fi
+            if ! printf '%s\n' "$changed_files" | grep -q '^tests/'; then
+              echo "::error::Changes under src/rules/ must also add or update tests under tests/."
+              missing=1
+            fi
+            if [ "$missing" -ne 0 ]; then
+              exit 1
+            fi
+          fi
