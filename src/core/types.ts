@@ -66,6 +66,8 @@ export interface NestjsConfig {
   readonly customAuthGuards?: readonly string[];
   readonly publicDecorators?: readonly string[];
   readonly publicControllers?: readonly string[];
+  readonly globalAllowedPaths?: readonly string[];
+  readonly maxControllerLines?: number;
 }
 
 export interface UxViewport {
@@ -98,6 +100,10 @@ export interface SecurityConfig {
   readonly requireCsp?: boolean;
   readonly allowUnsafeInlineScript?: boolean;
   readonly requireHsts?: boolean;
+  readonly timingSafeHelper?: string;
+  readonly forbiddenStorageKeyPattern?: string;
+  readonly requireStrictZodRequests?: boolean;
+  readonly secretCanaryPaths?: readonly string[];
 }
 
 export interface FinopsConfig {

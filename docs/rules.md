@@ -9,9 +9,16 @@ Run `pnpm docs:gen` after updating any rule definition in `src/rules/`. CI verif
 | Code | Tier | Default Severity | Title |
 | :--- | :--- | :--- | :--- |
 | [NEST-001](#nest-001) | `arch` | `error` | Enforce NestJS bootstrap safety invariants |
+| [NEST-002](#nest-002) | `arch` | `error` | Require explicit @Inject(...) when emitDecoratorMetadata is disabled |
+| [NEST-003](#nest-003) | `arch` | `warn` | Flag NestJS forwardRef() cycles and @Global() module sprawl |
+| [NEST-004](#nest-004) | `arch` | `warn` | Isolate NestJS controllers from ORM drivers and cap controller size |
 | [PERF-001](#perf-001) | `static` | `warn` | Avoid expensive Intl and RegExp allocations inside loops |
 | [PERF-002](#perf-002) | `static` | `error` | Require explicit max token limits on LLM requests |
 | [PERF-003](#perf-003) | `static` | `warn` | Require cleanup and visibility guards for frontend polling intervals |
+| [PERF-004](#perf-004) | `static` | `error` | Avoid dynamic argument spreads in stack-sensitive builtins |
+| [PERF-005](#perf-005) | `static` | `warn` | Bound in-memory `Map`/`Set` caches |
+| [PERF-006](#perf-006) | `static` | `error` | Disallow blocking sync Node.js I/O and crypto on runtime paths |
+| [PERF-007](#perf-007) | `static` | `warn` | Require cleanup/abort on async `useEffect` state updates |
 | [PG-001](#pg-001) | `static` | `error` | Guard destructive SQL operations in forward migrations |
 | [PG-002](#pg-002) | `arch` | `error` | Harden PostgreSQL SECURITY DEFINER functions |
 | [PG-003](#pg-003) | `arch` | `warn` | Index PostgreSQL foreign keys and remove redundant prefix indexes |
@@ -25,6 +32,18 @@ Run `pnpm docs:gen` after updating any rule definition in `src/rules/`. CI verif
 | [REL-002](#rel-002) | `static` | `error` | Require bounded DB and Redis connection pool settings |
 | [REL-003](#rel-003) | `static` | `error` | Disallow external network I/O inside database transactions |
 | [REL-004](#rel-004) | `static` | `error` | Require bounded retry, backoff, retention, and concurrency on queues |
+| [REL-005](#rel-005) | `static` | `error` | Require `maxOutputLength` on `node:zlib` decompression |
+| [REL-006](#rel-006) | `static` | `error` | Prevent `pg` rollback client poisoning and isolate liveness probes |
+| [SEC-001](#sec-001) | `static` | `error` | Require constant-time comparisons for secrets and MACs |
+| [SEC-002](#sec-002) | `static` | `error` | Require explicit redirect safety on credential-bearing fetch() calls |
+| [SEC-003](#sec-003) | `static` | `error` | Disallow secrets in browser storage and direct document.cookie writes |
+| [SEC-004](#sec-004) | `static` | `error` | Prevent open redirects (CWE-601) and protocol-relative bypasses |
+| [SEC-005](#sec-005) | `static` | `error` | Enforce secure server-side cookie flags and RFC 6265bis prefixes |
+| [SEC-006](#sec-006) | `static` | `error` | Require strict Zod request boundary schemas |
+| [SEC-007](#sec-007) | `static` | `error` | Require fail-fast secret environment variables without hardcoded fallbacks |
+| [SEC-008](#sec-008) | `static` | `error` | Guard against secret-scanner suppressions and broad allowlists |
+| [SEC-010](#sec-010) | `static` | `error` | Disallow unsanitized DOM XSS sinks |
+| [SEC-011](#sec-011) | `static` | `error` | Disallow weak/non-AEAD crypto ciphers and dynamic RegExp ReDoS |
 | [TEST-001](#test-001) | `static` | `error` | Disallow fixed sleeps in tests |
 | [TEST-002](#test-002) | `static` | `error` | Disallow mocked databases in integration tests |
 | [TS-001](#ts-001) | `static` | `error` | Disallow TypeScript escape hatches |
@@ -80,6 +99,128 @@ async function bootstrap() {
   await app.listen(3000);
 }
 bootstrap();
+```
+
+<a id="nest-002"></a>
+
+## NEST-002 — Require explicit @Inject(...) when emitDecoratorMetadata is disabled
+
+- **Tier:** `arch`
+- **Default severity:** `error`
+- **Config keys:** `tiers.arch`, `nestjs.enabled`, `nestjs.srcDir`, `nestjs.modulesDir`, `rules.NEST-002`, `ignore`
+- **Docs URL:** `docs/rules.md#nest-002`
+
+Auto-enabled when `@nestjs/core` is found in a non-ignored `package.json` (or when `nestjs.enabled` is `true`). Resolves each NestJS app's `tsconfig.json` `extends` chain and, whenever `compilerOptions.emitDecoratorMetadata` is not `true` (common with `esbuild`, `swc`, `tsdown`, or `tsx`), flags constructor parameters on `@Controller`, `@Injectable`, `@Module`, and `@Catch` classes that omit an explicit `@Inject(...)` decorator.
+
+### Remediation
+
+Add explicit `@Inject(<Token>)` decorators to every constructor parameter in NestJS `@Controller`, `@Injectable`, `@Module`, and `@Catch` classes when `tsconfig.json` does not set `compilerOptions.emitDecoratorMetadata: true` (for example under `esbuild`, `swc`, `tsdown`, or `tsx`), or enable `emitDecoratorMetadata: true` when compiling with `tsc`.
+
+### Bad
+
+```ts
+import { Injectable } from '@nestjs/common';
+import { UsersRepository } from './users.repository';
+
+@Injectable()
+export class UsersService {
+  constructor(private readonly usersRepo: UsersRepository) {}
+}
+```
+
+### Good
+
+```ts
+import { Inject, Injectable } from '@nestjs/common';
+import { UsersRepository } from './users.repository';
+
+@Injectable()
+export class UsersService {
+  constructor(@Inject(UsersRepository) private readonly usersRepo: UsersRepository) {}
+}
+```
+
+<a id="nest-003"></a>
+
+## NEST-003 — Flag NestJS forwardRef() cycles and @Global() module sprawl
+
+- **Tier:** `arch`
+- **Default severity:** `warn`
+- **Config keys:** `tiers.arch`, `nestjs.enabled`, `nestjs.globalAllowedPaths`, `rules.NEST-003`, `ignore`
+- **Docs URL:** `docs/rules.md#nest-003`
+
+Strictly import-gated on `@nestjs/common` (avoiding `React.forwardRef` collisions). Flags calls to NestJS `forwardRef()` indicating circular DI graphs, and flags `@Global()` decorators on classes outside allowed infrastructure paths (`core`, `infra`, `common`, `config`, `db`, `database`, `redis`, `telemetry` by default, or `nestjs.globalAllowedPaths`).
+
+### Remediation
+
+Eliminate NestJS `forwardRef()` calls by extracting shared logic into a lower-level service or domain event bus, and restrict `@Global()` modules to foundational infrastructure directories (by default `core`, `infra`, `common`, `config`, `db`, `database`, `redis`, `telemetry`, or configure `nestjs.globalAllowedPaths`).
+
+### Bad
+
+```ts
+import { Global, Module, forwardRef } from '@nestjs/common';
+import { OrdersModule } from '../orders/orders.module';
+
+@Global()
+@Module({ imports: [forwardRef(() => OrdersModule)] })
+export class BillingModule {}
+```
+
+### Good
+
+```ts
+import { Module } from '@nestjs/common';
+import { SharedPricingModule } from '../shared/pricing.module';
+
+@Module({ imports: [SharedPricingModule] })
+export class BillingModule {}
+```
+
+<a id="nest-004"></a>
+
+## NEST-004 — Isolate NestJS controllers from ORM drivers and cap controller size
+
+- **Tier:** `arch`
+- **Default severity:** `warn`
+- **Config keys:** `tiers.arch`, `nestjs.enabled`, `nestjs.maxControllerLines`, `rules.NEST-004`, `ignore`
+- **Docs URL:** `docs/rules.md#nest-004`
+
+Scans non-test files containing a NestJS `@Controller` class (import-gated on `@nestjs/common`) and flags direct runtime imports of database/ORM driver packages (`drizzle-orm`, `pg`, `pg-pool`, `postgres`, `@prisma/client`, `kysely`, `typeorm`). Type-only imports are allowed. When `nestjs.maxControllerLines` is configured, also flags controller files exceeding that line cap.
+
+### Remediation
+
+Keep NestJS `@Controller` classes thin and isolated from database/ORM runtime packages (`drizzle-orm`, `pg`, `pg-pool`, `postgres`, `@prisma/client`, `kysely`, `typeorm`) by delegating queries to `@Injectable()` services or repositories. Optionally configure `nestjs.maxControllerLines` to cap controller file length.
+
+### Bad
+
+```ts
+import { Controller, Get } from '@nestjs/common';
+import { eq } from 'drizzle-orm';
+
+@Controller('users')
+export class UsersController {
+  @Get()
+  list() {
+    return eq;
+  }
+}
+```
+
+### Good
+
+```ts
+import { Controller, Get, Inject } from '@nestjs/common';
+import { UsersService } from './users.service';
+
+@Controller('users')
+export class UsersController {
+  constructor(@Inject(UsersService) private readonly usersService: UsersService) {}
+
+  @Get()
+  list() {
+    return this.usersService.list();
+  }
+}
 ```
 
 <a id="perf-001"></a>
@@ -190,6 +331,171 @@ export function StatusPoller() {
     return () => clearInterval(id);
   }, []);
   return null;
+}
+```
+
+<a id="perf-004"></a>
+
+## PERF-004 — Avoid dynamic argument spreads in stack-sensitive builtins
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.PERF-004`, `ignore`
+- **Docs URL:** `docs/rules.md#perf-004`
+
+Flags dynamic `SpreadElement` arguments passed to `Math.min`, `Math.max`, `String.fromCharCode`, and `String.fromCodePoint`, which pass every element on the V8 call stack and throw `RangeError: Maximum call stack size exceeded` for large arrays.
+
+### Remediation
+
+Replace dynamic argument spreads in `Math.min`/`Math.max` with an iterative loop or `reduce`, and replace spreads in `String.fromCharCode`/`String.fromCodePoint` with a chunked loop or `TextDecoder` to avoid V8 `RangeError: Maximum call stack size exceeded` on large arrays.
+
+### Bad
+
+```ts
+export function peak(values: number[]): number {
+  return Math.max(...values);
+}
+export function toText(bytes: Uint8Array): string {
+  return String.fromCharCode(...bytes);
+}
+```
+
+### Good
+
+```ts
+export function peak(values: number[]): number {
+  let max = -Infinity;
+  for (const v of values) {
+    if (v > max) max = v;
+  }
+  return max;
+}
+export function toText(bytes: Uint8Array): string {
+  return new TextDecoder("latin1").decode(bytes);
+}
+```
+
+<a id="perf-005"></a>
+
+## PERF-005 — Bound in-memory `Map`/`Set` caches
+
+- **Tier:** `static`
+- **Default severity:** `warn`
+- **Config keys:** `tiers.static`, `rules.PERF-005`, `ignore`
+- **Docs URL:** `docs/rules.md#perf-005`
+
+Flags module-scope `Map`/`Set` collections mutated inside runtime functions (outside startup/registration helpers) and `*Cache`/`*Memo`/`*Seen` class fields initialized to `new Map()`/`new Set()` that never check `.size` and never call `.delete()` or `.clear()`.
+
+### Remediation
+
+Bound in-memory `Map`/`Set` caches with a maximum size check (`cache.size`) and eviction (`.delete(...)`, `.clear()`, or an LRU cache) or switch to `WeakMap`/`WeakSet` when keys are objects.
+
+### Bad
+
+```ts
+const responseCache = new Map<string, string>();
+
+export function cacheResponse(key: string, body: string): void {
+  responseCache.set(key, body);
+}
+```
+
+### Good
+
+```ts
+const MAX_ENTRIES = 1000;
+const responseCache = new Map<string, string>();
+
+export function cacheResponse(key: string, body: string): void {
+  if (responseCache.size >= MAX_ENTRIES) {
+    const oldestKey = responseCache.keys().next().value;
+    if (oldestKey !== undefined) responseCache.delete(oldestKey);
+  }
+  responseCache.set(key, body);
+}
+```
+
+<a id="perf-006"></a>
+
+## PERF-006 — Disallow blocking sync Node.js I/O and crypto on runtime paths
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.PERF-006`, `ignore`
+- **Docs URL:** `docs/rules.md#perf-006`
+
+Flags imported synchronous `node:fs`, `node:child_process`, `node:crypto`, and `node:zlib` calls executed inside `async` functions, `@Controller`/`@Injectable` methods (excluding constructors and NestJS startup hooks), or loops inside functions. Exempts shebang CLI entrypoints, `scripts/`, `bin/`, `*.config.*`, `cli.*`, top-level startup code, constructors, and `*Sync`-named helpers.
+
+### Remediation
+
+Replace synchronous Node.js `fs`, `child_process`, `crypto`, and `zlib` calls on async/server/loop runtime paths with their non-blocking async equivalents (`node:fs/promises`, async `execFile`/`spawn`, callback/promisified `crypto` and `zlib`).
+
+### Bad
+
+```ts
+import { readFileSync } from "node:fs";
+
+export async function loadInvoice(path: string): Promise<string> {
+  return readFileSync(path, "utf8");
+}
+```
+
+### Good
+
+```ts
+import { readFile } from "node:fs/promises";
+
+export async function loadInvoice(path: string): Promise<string> {
+  return readFile(path, "utf8");
+}
+```
+
+<a id="perf-007"></a>
+
+## PERF-007 — Require cleanup/abort on async `useEffect` state updates
+
+- **Tier:** `static`
+- **Default severity:** `warn`
+- **Config keys:** `tiers.static`, `rules.PERF-007`, `ignore`
+- **Docs URL:** `docs/rules.md#perf-007`
+
+Flags React `useEffect` callbacks that perform an async operation (`fetch`, `axios`, `await`, or `.then(...)`) and call a state setter or `dispatch` after the async boundary without returning a cleanup function.
+
+### Remediation
+
+Return a cleanup function from `useEffect` that aborts in-flight requests (`const controller = new AbortController(); ... return () => controller.abort();`) or guards post-await state updates with an `ignore`/`cancelled` flag cleared in cleanup.
+
+### Bad
+
+```tsx
+import { useEffect, useState } from "react";
+
+export function UserProfile({ id }: { id: string }) {
+  const [user, setUser] = useState(null);
+  useEffect(() => {
+    fetch(`/api/users/${id}`)
+      .then((res) => res.json())
+      .then((data) => setUser(data));
+  }, [id]);
+  return <div>{String(user)}</div>;
+}
+```
+
+### Good
+
+```tsx
+import { useEffect, useState } from "react";
+
+export function UserProfile({ id }: { id: string }) {
+  const [user, setUser] = useState(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`/api/users/${id}`, { signal: controller.signal })
+      .then((res) => res.json())
+      .then((data) => setUser(data));
+    return () => controller.abort();
+  }, [id]);
+  return <div>{String(user)}</div>;
 }
 ```
 
@@ -696,6 +1002,457 @@ const q = new Queue("emails", {
 });
 const w = new Worker("emails", async (job) => {}, { concurrency: 5 });
 w.on("error", (err) => console.error(err));
+```
+
+<a id="rel-005"></a>
+
+## REL-005 — Require `maxOutputLength` on `node:zlib` decompression
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.REL-005`, `ignore`
+- **Docs URL:** `docs/rules.md#rel-005`
+
+Flags `node:zlib` streaming, buffer, callback, sync, and `promisify`-wrapped decompression calls that omit `maxOutputLength` or set it to `<= 0`, `Infinity`, `null`, or `undefined`, preventing zip/gzip decompression bomb memory exhaustion.
+
+### Remediation
+
+Pass an explicit positive finite `maxOutputLength` option (for example `{ maxOutputLength: 10 * 1024 * 1024 }`) to every `node:zlib` decompression call to protect against zip/gzip decompression bombs.
+
+### Bad
+
+```ts
+import { createGunzip, gunzipSync } from "node:zlib";
+
+const stream = createGunzip();
+const data = gunzipSync(payload);
+const unbounded = gunzipSync(payload, { maxOutputLength: Infinity });
+```
+
+### Good
+
+```ts
+import { createGunzip, gunzipSync } from "node:zlib";
+
+const MAX_BYTES = 10 * 1024 * 1024;
+const stream = createGunzip({ maxOutputLength: MAX_BYTES });
+const data = gunzipSync(payload, { maxOutputLength: MAX_BYTES });
+```
+
+<a id="rel-006"></a>
+
+## REL-006 — Prevent `pg` rollback client poisoning and isolate liveness probes
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.REL-006`, `ignore`
+- **Docs URL:** `docs/rules.md#rel-006`
+
+Flags `pg` transaction handlers that release a client with 0 arguments when `ROLLBACK` can fail (poisoning the pool with an aborted transaction) and flags liveness endpoints (`/health`, `/healthz`, `/livez`) that directly invoke database or Redis queries/pings.
+
+### Remediation
+
+On `pg` transaction rollback failure, destroy the client via `client.release(rollbackError)` or `client.release(rollbackFailed)` instead of 0-arg `client.release()`. Keep liveness endpoints (`/health`, `/healthz`, `/livez`) free of database/Redis queries and pings—move dependency checks to a readiness endpoint (`/ready`, `/readyz`, `/readiness`).
+
+### Bad
+
+```ts
+import { Pool } from "pg";
+const pool = new Pool();
+
+export async function transfer() {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+app.get("/health", async (_req, res) => {
+  await pool.query("SELECT 1");
+  res.json({ status: "ok" });
+});
+```
+
+### Good
+
+```ts
+import { Pool } from "pg";
+const pool = new Pool();
+
+export async function transfer() {
+  const client = await pool.connect();
+  let rollbackFailed = false;
+  try {
+    await client.query("BEGIN");
+    await client.query("COMMIT");
+  } catch (err) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      rollbackFailed = true;
+    }
+    throw err;
+  } finally {
+    client.release(rollbackFailed);
+  }
+}
+
+app.get("/health", (_req, res) => {
+  res.json({ status: "ok" });
+});
+app.get("/ready", async (_req, res) => {
+  await pool.query("SELECT 1");
+  res.json({ status: "ready" });
+});
+```
+
+<a id="sec-001"></a>
+
+## SEC-001 — Require constant-time comparisons for secrets and MACs
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `security.timingSafeHelper`, `tiers.static`, `rules.SEC-001`, `ignore`
+- **Docs URL:** `docs/rules.md#sec-001`
+
+Flags `===`/`!==`/`==`/`!=` comparisons on secret, HMAC, signature, or digest values in crypto/webhook contexts, and flags direct `timingSafeEqual(...)` calls lacking a `.byteLength`/`.length` pre-check (or outside `security.timingSafeHelper` when configured).
+
+### Remediation
+
+Use constant-time comparison (`crypto.timingSafeEqual` with an explicit `.byteLength`/`.length` pre-check or a centralized `security.timingSafeHelper`) instead of `===`/`!==` when comparing secrets, HMACs, signatures, or digests.
+
+### Bad
+
+```ts
+import { createHmac, timingSafeEqual } from "node:crypto";
+export function verifyWebhook(payload: string, signature: string, secret: string): boolean {
+  const expectedSignature = createHmac("sha256", secret).update(payload).digest("hex");
+  return signature === expectedSignature;
+}
+export function unsafeEqual(a: Buffer, b: Buffer): boolean {
+  return timingSafeEqual(a, b);
+}
+```
+
+### Good
+
+```ts
+import { createHmac, timingSafeEqual } from "node:crypto";
+export function verifyWebhook(payload: string, signature: string, secret: string): boolean {
+  const expected = Buffer.from(createHmac("sha256", secret).update(payload).digest("hex"));
+  const provided = Buffer.from(signature);
+  if (expected.byteLength !== provided.byteLength) return false;
+  return timingSafeEqual(expected, provided);
+}
+```
+
+<a id="sec-002"></a>
+
+## SEC-002 — Require explicit redirect safety on credential-bearing fetch() calls
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.SEC-002`, `ignore`
+- **Docs URL:** `docs/rules.md#sec-002`
+
+Flags outbound `fetch()` / `fetchImpl()` calls sending credential or auth headers (`Authorization`, `Cookie`, `X-API-Key`, `X-*-Token`, etc.) without `redirect: "error"` or `redirect: "manual"` (and always flags explicit `redirect: "follow"`). Exempts relative path URL literals starting with `"/"`.
+
+### Remediation
+
+Set `redirect: "error"` (or `redirect: "manual"` with explicit origin validation) on outbound `fetch()` calls that send credentials or auth headers, so HTTP 3xx redirects cannot leak secrets cross-origin.
+
+### Bad
+
+```ts
+export async function fetchPartner(url: string, apiKey: string) {
+  return fetch(url, {
+    headers: { Authorization: `Bearer ${apiKey}` },
+  });
+}
+```
+
+### Good
+
+```ts
+export async function fetchPartner(url: string, apiKey: string) {
+  return fetch(url, {
+    headers: { Authorization: `Bearer ${apiKey}` },
+    redirect: "error",
+  });
+}
+```
+
+<a id="sec-003"></a>
+
+## SEC-003 — Disallow secrets in browser storage and direct document.cookie writes
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `security.forbiddenStorageKeyPattern`, `tiers.static`, `rules.SEC-003`, `ignore`
+- **Docs URL:** `docs/rules.md#sec-003`
+
+Flags `localStorage` and `sessionStorage` writes storing auth/secret keys or values (plus keys matching `security.forbiddenStorageKeyPattern`), and flags direct `document.cookie = ...` writes in client code.
+
+### Remediation
+
+Store authentication tokens and session credentials in server-issued `HttpOnly`, `Secure`, `SameSite` cookies rather than `localStorage`/`sessionStorage`, and avoid direct client-side `document.cookie` writes.
+
+### Bad
+
+```ts
+localStorage.setItem("access_token", token);
+sessionStorage["refreshToken"] = refresh;
+document.cookie = `session=${sid}; path=/`;
+```
+
+### Good
+
+```ts
+localStorage.setItem("theme", "dark");
+localStorage.setItem("sidebar-collapsed", "true");
+const existingCookies = document.cookie;
+```
+
+<a id="sec-004"></a>
+
+## SEC-004 — Prevent open redirects (CWE-601) and protocol-relative bypasses
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.SEC-004`, `ignore`
+- **Docs URL:** `docs/rules.md#sec-004`
+
+Flags unvalidated query/search-param values passed directly to client or server redirect sinks (`router.push`, `window.location`, `redirect`, `res.redirect`, `reply.redirect`, `c.redirect`), and flags naive `startsWith("/")` redirect checks that do not reject `"//"` protocol-relative URLs.
+
+### Remediation
+
+Validate untrusted redirect targets before navigating: allow only same-origin paths verified with both `target.startsWith("/")` and `!target.startsWith("//")` (and `!target.startsWith("/\\")`), or parse with `new URL(target, baseOrigin)` and assert `parsed.origin === baseOrigin`.
+
+### Bad
+
+```ts
+export function onLogin(searchParams: URLSearchParams, router: { push(url: string): void }) {
+  const next = searchParams.get("next") ?? "/";
+  router.push(next);
+}
+export function naiveGuard(next: string): string {
+  return next.startsWith("/") ? next : "/";
+}
+```
+
+### Good
+
+```ts
+export function onLogin(searchParams: URLSearchParams, router: { push(url: string): void }) {
+  const raw = searchParams.get("next") ?? "/";
+  const safeNext = raw.startsWith("/") && !raw.startsWith("//") ? raw : "/";
+  router.push(safeNext);
+}
+```
+
+<a id="sec-005"></a>
+
+## SEC-005 — Enforce secure server-side cookie flags and RFC 6265bis prefixes
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.SEC-005`, `ignore`
+- **Docs URL:** `docs/rules.md#sec-005`
+
+Flags insecure server cookie options across Express, Fastify, Next.js, Hono, and `cookie.serialize`: `sameSite: "none"` without `secure`, RFC 6265bis `__Host-` / `__Secure-` prefix violations, and auth/session/step-up cookies missing `httpOnly` or `sameSite` (exempting CSRF double-submit cookies).
+
+### Remediation
+
+Set explicit server cookie security flags: pair `sameSite: "none"` with `secure: true`, satisfy RFC 6265bis prefixes (`__Host-` requires `secure: true`, `path: "/"`, and no `domain`; `__Secure-` requires `secure: true`), and set `httpOnly: true` plus an explicit `sameSite` on auth/session/step-up cookies.
+
+### Bad
+
+```ts
+res.cookie("session_id", token, { httpOnly: false });
+res.cookie("prefs", "1", { sameSite: "none", secure: false });
+res.cookie("__Host-sid", token, { secure: true, domain: "example.com", path: "/app" });
+```
+
+### Good
+
+```ts
+res.cookie("session_id", token, { httpOnly: true, secure: true, sameSite: "lax" });
+res.cookie("__Host-sid", token, { httpOnly: true, secure: true, sameSite: "strict", path: "/" });
+res.cookie("csrf_token", csrf, { httpOnly: false, secure: true, sameSite: "lax" });
+```
+
+<a id="sec-006"></a>
+
+## SEC-006 — Require strict Zod request boundary schemas
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `security.requireStrictZodRequests`, `tiers.static`, `rules.SEC-006`, `ignore`
+- **Docs URL:** `docs/rules.md#sec-006`
+
+Opt-in BOPLA guard (`security.requireStrictZodRequests: true`) that flags exported Zod request boundary schemas (`*RequestSchema`, `*BodySchema`, `*QuerySchema`, `*ParamsSchema`, excluding `*Webhook*`, `*Callback*`, `*OAuth*`, `*Response*`) built with `z.object(...)` unless `.strict()` or `z.strictObject(...)` is used without `.passthrough()`.
+
+### Remediation
+
+Use `z.strictObject({...})` or chain `.strict()` on exported request boundary schemas (and avoid `.passthrough()`) so unexpected properties are rejected at the API boundary.
+
+### Bad
+
+```ts
+import { z } from "zod";
+
+export const CreateUserRequestSchema = z.object({
+  email: z.string().email(),
+  name: z.string(),
+});
+```
+
+### Good
+
+```ts
+import { z } from "zod";
+
+export const CreateUserRequestSchema = z.strictObject({
+  email: z.string().email(),
+  name: z.string(),
+});
+```
+
+<a id="sec-007"></a>
+
+## SEC-007 — Require fail-fast secret environment variables without hardcoded fallbacks
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.SEC-007`, `ignore`
+- **Docs URL:** `docs/rules.md#sec-007`
+
+Flags `process.env.<SECRET>` (`DATABASE_URL`, `REDIS_URL`, `*SECRET*`, `*KEY*`, `*TOKEN*`, `*PASSWORD*`, `*PASSWD*`, etc.) paired with a non-empty fallback string literal via `??` or `||` outside non-production `NODE_ENV` guard branches. Excludes empty-string normalizations (`?? ""`) and public/non-secret variables (`NEXT_PUBLIC_*`, `VITE_*`, `*PUBLISHABLE*`, `*KEY_ID*`, `*PREFIX*`, `*VERSION*`, etc.).
+
+### Remediation
+
+Remove the hardcoded fallback literal for this secret environment variable and fail fast at startup (e.g., throw an error or validate with a schema) when it is missing.
+
+### Bad
+
+```ts
+const jwtSecret = process.env.JWT_SECRET ?? "dev-secret-change-me";
+const dbUrl = process.env.DATABASE_URL || "postgres://localhost:5432/app";
+```
+
+### Good
+
+```ts
+const jwtSecret = process.env.JWT_SECRET;
+if (!jwtSecret) {
+  throw new Error("JWT_SECRET environment variable is required");
+}
+const optionalNormalized = process.env.API_SECRET ?? "";
+```
+
+<a id="sec-008"></a>
+
+## SEC-008 — Guard against secret-scanner suppressions and broad allowlists
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `security.secretCanaryPaths`, `tiers.static`, `rules.SEC-008`, `ignore`
+- **Docs URL:** `docs/rules.md#sec-008`
+
+Flags inline secret-scanner suppressions (`gitleaks:allow`, `pragma: allowlist secret`) outside configured `security.secretCanaryPaths`, commit-SHA entries in `.gitleaksignore`, and overly broad `[allowlist]` / `[[allowlists]]` blocks in `.gitleaks.toml` that define `paths` or `commits` without both `rules`/`ruleIDs` and `regexes`.
+
+### Remediation
+
+Remove secret-scanner suppression comments (or configure deliberate test canary files in `security.secretCanaryPaths`), remove commit-SHA entries from `.gitleaksignore`, and scope `.gitleaks.toml` allowlists with both `rules` and `regexes`.
+
+### Bad
+
+```ts
+const token = "example-placeholder-value"; // gitleaks:allow
+```
+
+### Good
+
+```ts
+const token = process.env.GITHUB_TOKEN;
+if (!token) {
+  throw new Error("GITHUB_TOKEN is required");
+}
+```
+
+<a id="sec-010"></a>
+
+## SEC-010 — Disallow unsanitized DOM XSS sinks
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.SEC-010`, `ignore`
+- **Docs URL:** `docs/rules.md#sec-010`
+
+Flags `dangerouslySetInnerHTML`, `.innerHTML` / `.outerHTML` assignments, and `.insertAdjacentHTML(...)` calls unless the HTML payload is sanitized via `DOMPurify.sanitize(...)` (directly or through a local variable) or cleared with `""`.
+
+### Remediation
+
+Sanitize HTML with `DOMPurify.sanitize(html)` before passing it to `dangerouslySetInnerHTML`, `.innerHTML`, `.outerHTML`, or `.insertAdjacentHTML(...)`, or use safe text rendering (`textContent` / React JSX text).
+
+### Bad
+
+```tsx
+export function Preview({ html }: { html: string }) {
+  return <div dangerouslySetInnerHTML={{ __html: html }} />;
+}
+container.innerHTML = untrustedHtml;
+```
+
+### Good
+
+```tsx
+import DOMPurify from "dompurify";
+
+export function Preview({ html }: { html: string }) {
+  const clean = DOMPurify.sanitize(html);
+  return <div dangerouslySetInnerHTML={{ __html: clean }} />;
+}
+container.innerHTML = "";
+```
+
+<a id="sec-011"></a>
+
+## SEC-011 — Disallow weak/non-AEAD crypto ciphers and dynamic RegExp ReDoS
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.SEC-011`, `ignore`
+- **Docs URL:** `docs/rules.md#sec-011`
+
+Flags deprecated `createCipher`/`createDecipher` and non-AEAD cipher algorithms (such as `-cbc`, `-ecb`, `rc4`, `des`, `bf-`, `cast5`) in `createCipheriv`/`createDecipheriv` (import-gated on `node:crypto`/`crypto`), as well as dynamic `new RegExp(expr)` / `RegExp(expr)` patterns not escaped with `RegExp.escape(...)` (CWE-1333).
+
+### Remediation
+
+Use authenticated encryption (AEAD) with `createCipheriv`/`createDecipheriv` (e.g., `aes-256-gcm` or `chacha20-poly1305`), and replace dynamic `new RegExp(input)` with a static regex literal or escape dynamic segments with `RegExp.escape(...)`.
+
+### Bad
+
+```ts
+import { createCipheriv } from "node:crypto";
+
+const cipher = createCipheriv("aes-256-cbc", key, iv);
+const matcher = new RegExp(userQuery, "i");
+```
+
+### Good
+
+```ts
+import { createCipheriv } from "node:crypto";
+
+const cipher = createCipheriv("aes-256-gcm", key, iv);
+const matcher = new RegExp(RegExp.escape(userQuery), "i");
 ```
 
 <a id="test-001"></a>

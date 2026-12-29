@@ -117,9 +117,9 @@ describe("red-chalk CLI and docs sync", () => {
     const parsed = JSON.parse(json.stdout) as {
       rules: Array<{ code: string; tier: string; docsUrl: string }>;
     };
-    expect(parsed.rules).toHaveLength(25);
-    expect(parsed.rules.filter((r) => r.tier === "static")).toHaveLength(13);
-    expect(parsed.rules.filter((r) => r.tier === "arch")).toHaveLength(6);
+    expect(parsed.rules).toHaveLength(44);
+    expect(parsed.rules.filter((r) => r.tier === "static")).toHaveLength(29);
+    expect(parsed.rules.filter((r) => r.tier === "arch")).toHaveLength(9);
     expect(parsed.rules.filter((r) => r.tier === "ux")).toHaveLength(6);
 
     const ts001 = parsed.rules.find((r) => r.code === "TS-001");
@@ -355,6 +355,8 @@ describe("red-chalk CLI and docs sync", () => {
           '    customAuthGuards: ["SessionGuard", "S2sGuard"],',
           '    publicDecorators: ["Public"],',
           '    publicControllers: ["HealthController"],',
+          '    globalAllowedPaths: ["core", "db"],',
+          "    maxControllerLines: 250,",
           "  },",
           "  pwa: {",
           "    enabled: false,",
@@ -368,6 +370,10 @@ describe("red-chalk CLI and docs sync", () => {
           "    requireCsp: true,",
           "    allowUnsafeInlineScript: false,",
           "    requireHsts: true,",
+          '    timingSafeHelper: "safeCompare",',
+          '    forbiddenStorageKeyPattern: "^(?:pii_|ssn)",',
+          "    requireStrictZodRequests: true,",
+          '    secretCanaryPaths: ["tests/canaries"],',
           "  },",
           "  finops: {",
           '    llmClients: ["openai", "@anthropic-ai/sdk"],',
@@ -405,6 +411,8 @@ describe("red-chalk CLI and docs sync", () => {
       expect(loaded.nestjs.customAuthGuards).toEqual(["SessionGuard", "S2sGuard"]);
       expect(loaded.nestjs.publicDecorators).toEqual(["Public"]);
       expect(loaded.nestjs.publicControllers).toEqual(["HealthController"]);
+      expect(loaded.nestjs.globalAllowedPaths).toEqual(["core", "db"]);
+      expect(loaded.nestjs.maxControllerLines).toBe(250);
       expect(loaded.pwa).toEqual({
         enabled: false,
         manifestPath: "public/manifest.webmanifest",
@@ -417,6 +425,10 @@ describe("red-chalk CLI and docs sync", () => {
         requireCsp: true,
         allowUnsafeInlineScript: false,
         requireHsts: true,
+        timingSafeHelper: "safeCompare",
+        forbiddenStorageKeyPattern: "^(?:pii_|ssn)",
+        requireStrictZodRequests: true,
+        secretCanaryPaths: ["tests/canaries"],
       });
       expect(loaded.finops).toEqual({
         llmClients: ["openai", "@anthropic-ai/sdk"],
@@ -468,6 +480,12 @@ describe("red-chalk CLI and docs sync", () => {
             'export default { database: { financialColumnPattern: "(a+)+$" } };\n',
           expectedError: "nested quantifiers",
         },
+        {
+          file: "bad-storage-redos.config.ts",
+          source:
+            'export default { security: { forbiddenStorageKeyPattern: "(a+)+$" } };\n',
+          expectedError: "nested quantifiers",
+        },
       ];
 
       for (const testCase of invalidCases) {
@@ -489,7 +507,7 @@ describe("red-chalk CLI and docs sync", () => {
     expect(actual).toContain("| [TS-001](#ts-001) | `static` | `error` |");
     expect(actual).toContain("```sql");
     expect(actual).toContain("```json");
-    expect(RULE_REGISTRY).toHaveLength(25);
+    expect(RULE_REGISTRY).toHaveLength(44);
     for (const rule of RULE_REGISTRY) {
       expect(actual).toContain(`<a id="${rule.code.toLowerCase()}"></a>`);
     }
