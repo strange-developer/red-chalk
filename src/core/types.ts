@@ -11,6 +11,7 @@ export type RuleSetting = Severity | "off";
 export interface RuleExamples {
   readonly bad: string;
   readonly good: string;
+  readonly lang?: string;
 }
 
 export interface RuleMeta {
@@ -39,17 +40,23 @@ export interface DatabaseConfig {
   readonly schemaPath?: string;
   readonly migrationsDir?: string;
   readonly dialect?: "postgres" | "mysql" | "sqlite";
+  readonly tenantColumns?: readonly string[];
+  readonly rlsExemptTables?: readonly string[];
+  readonly financialColumnPattern?: string;
 }
 
 export interface QueuesConfig {
   readonly provider?: "bullmq" | "pg-boss" | "sqs" | "custom";
   readonly dir?: string;
+  readonly requireBackoff?: boolean;
 }
 
 export interface NestjsConfig {
   readonly enabled?: boolean;
   readonly srcDir?: string;
   readonly modulesDir?: string;
+  readonly mainFile?: string;
+  readonly requireGlobalAuthGuard?: boolean;
 }
 
 export interface UxViewport {
@@ -62,6 +69,103 @@ export interface UxConfig {
   readonly viewports?: readonly UxViewport[];
   readonly routes?: readonly string[];
   readonly headless?: boolean;
+  readonly navigationTimeoutMs?: number;
+  readonly maxCls?: number;
+  readonly minTouchTargetPx?: number;
+  readonly allowedErrorStatuses?: readonly number[];
+  readonly apiPathPrefix?: string;
+}
+
+export interface PwaConfig {
+  readonly enabled?: boolean;
+  readonly manifestPath?: string;
+  readonly swPath?: string;
+  readonly htmlFiles?: readonly string[];
+  readonly publicDir?: string;
+  readonly apiPathPrefix?: string;
+}
+
+export interface SecurityConfig {
+  readonly requireCsp?: boolean;
+  readonly allowUnsafeInlineScript?: boolean;
+  readonly requireHsts?: boolean;
+}
+
+export interface FinopsConfig {
+  readonly llmClients?: readonly string[];
+}
+
+export interface UxConsoleError {
+  readonly text: string;
+  readonly locationUrl?: string;
+  readonly lineNumber?: number;
+}
+
+export interface UxResponseRecord {
+  readonly url: string;
+  readonly status: number;
+  readonly resourceType: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly isDocument: boolean;
+}
+
+export interface UxTouchTarget {
+  readonly selector: string;
+  readonly tag: string;
+  readonly text: string;
+  readonly width: number;
+  readonly height: number;
+  readonly isInlineProseLink: boolean;
+}
+
+export interface UxMediaElement {
+  readonly tag: "img" | "video";
+  readonly src: string;
+  readonly selector: string;
+  readonly hasWidthAttr: boolean;
+  readonly hasHeightAttr: boolean;
+  readonly hasAspectRatio: boolean;
+  readonly hasExplicitCssDimensions: boolean;
+  readonly isAbsoluteOrFixed: boolean;
+  readonly renderedWidth: number;
+  readonly renderedHeight: number;
+}
+
+export interface UxCacheEntry {
+  readonly cacheName: string;
+  readonly urls: readonly string[];
+}
+
+export interface UxFetchedResource {
+  readonly kind: "manifest" | "service-worker";
+  readonly url: string;
+  readonly status: number;
+  readonly headers: Readonly<Record<string, string>>;
+}
+
+export interface UxPageSnapshot {
+  readonly route: string;
+  readonly url: string;
+  readonly viewport: UxViewport;
+  readonly documentStatus: number;
+  readonly documentHeaders: Readonly<Record<string, string>>;
+  readonly consoleErrors: readonly UxConsoleError[];
+  readonly pageErrors: readonly string[];
+  readonly responses: readonly UxResponseRecord[];
+  readonly scrollWidth: number;
+  readonly innerWidth: number;
+  readonly touchTargets: readonly UxTouchTarget[];
+  readonly cls: number;
+  readonly mediaElements: readonly UxMediaElement[];
+  readonly manifestHref?: string;
+  readonly serviceWorkerScriptUrls: readonly string[];
+  readonly cacheEntries: readonly UxCacheEntry[];
+}
+
+export interface UxRunSnapshot {
+  readonly baseUrl: string;
+  readonly pages: readonly UxPageSnapshot[];
+  readonly pwaResources: readonly UxFetchedResource[];
 }
 
 export interface RedChalkConfig {
@@ -72,7 +176,11 @@ export interface RedChalkConfig {
   readonly queues?: QueuesConfig;
   readonly nestjs?: NestjsConfig;
   readonly ux?: UxConfig;
+  readonly pwa?: PwaConfig;
+  readonly security?: SecurityConfig;
+  readonly finops?: FinopsConfig;
   readonly localRulesDir?: string;
+  readonly statsFile?: string;
 }
 
 export interface ResolvedRedChalkConfig {
@@ -83,7 +191,11 @@ export interface ResolvedRedChalkConfig {
   readonly queues: QueuesConfig;
   readonly nestjs: NestjsConfig;
   readonly ux: UxConfig;
+  readonly pwa?: PwaConfig;
+  readonly security?: SecurityConfig;
+  readonly finops?: FinopsConfig;
   readonly localRulesDir?: string;
+  readonly statsFile?: string;
 }
 
 export interface RuleContext {
@@ -92,6 +204,7 @@ export interface RuleContext {
   readonly changedOnly: boolean;
   readonly changedFiles?: readonly string[];
   readonly severity: Severity;
+  readonly uxSnapshot?: UxRunSnapshot;
 }
 
 export interface Rule extends RuleMeta {
@@ -105,6 +218,49 @@ export interface CheckResult {
   readonly warningCount: number;
   readonly rulesRun: number;
   readonly exitCode: 0 | 1;
+}
+
+export interface RuleStatsEntry {
+  readonly errors: number;
+  readonly warnings: number;
+  readonly durationMs: number;
+}
+
+export interface StatsRecord {
+  readonly schemaVersion: 1;
+  readonly timestamp: string;
+  readonly project: string;
+  readonly version: string;
+  readonly tier: TierSelection;
+  readonly changedOnly: boolean;
+  readonly durationMs: number;
+  readonly exitCode: 0 | 1;
+  readonly rulesRun: number;
+  readonly errorCount: number;
+  readonly warningCount: number;
+  readonly disabledRules: readonly string[];
+  readonly byRule: Readonly<Record<string, RuleStatsEntry>>;
+}
+
+export interface RuleStatsRollup {
+  readonly code: string;
+  readonly runs: number;
+  readonly hits: number;
+  readonly errors: number;
+  readonly warnings: number;
+  readonly timesDisabled: number;
+  readonly avgDurationMs: number;
+}
+
+export interface StatsSummary {
+  readonly totalRuns: number;
+  readonly passedRuns: number;
+  readonly failedRuns: number;
+  readonly passRate: number;
+  readonly avgDurationMs: number;
+  readonly projects: readonly string[];
+  readonly skippedLines: number;
+  readonly rules: readonly RuleStatsRollup[];
 }
 
 export function formatRuleDocsUrl(code: string): string {

@@ -6,11 +6,14 @@ import { RedChalkError } from "./errors.ts";
 import {
   isRuleSetting,
   type DatabaseConfig,
+  type FinopsConfig,
   type NestjsConfig,
+  type PwaConfig,
   type QueuesConfig,
   type RedChalkConfig,
   type ResolvedRedChalkConfig,
   type RuleSetting,
+  type SecurityConfig,
   type Tier,
   type UxConfig,
   type UxViewport,
@@ -18,11 +21,212 @@ import {
 
 export const DEFAULT_CONFIG_FILE = "red-chalk.config.ts";
 
-export const DEFAULT_IGNORE = [
+export const DEFAULT_IGNORE: readonly string[] = [
   "node_modules",
   "dist",
   ".git",
   "coverage",
+  ".next",
+  ".nuxt",
+  ".svelte-kit",
+  ".astro",
+  ".output",
+  ".vite",
+  ".turbo",
+  ".vercel",
+  ".parcel-cache",
+];
+
+const MAX_SAFE_REGEX_LENGTH = 512;
+
+interface QuantifierToken {
+  readonly endIdx: number;
+  readonly isRepeating: boolean;
+}
+
+function readRegexQuantifier(
+  pattern: string,
+  startIdx: number,
+): QuantifierToken | null {
+  if (startIdx >= pattern.length) {
+    return null;
+  }
+  const ch = pattern[startIdx];
+  if (ch === "+" || ch === "*") {
+    const endIdx = pattern[startIdx + 1] === "?" ? startIdx + 2 : startIdx + 1;
+    return { endIdx, isRepeating: true };
+  }
+  if (ch === "?") {
+    const endIdx = pattern[startIdx + 1] === "?" ? startIdx + 2 : startIdx + 1;
+    return { endIdx, isRepeating: false };
+  }
+  if (ch === "{") {
+    const match = /^\{(\d+)(?:,(\d*))?\}/.exec(pattern.slice(startIdx));
+    if (match === null) {
+      return null;
+    }
+    const min = Number(match[1]);
+    const max =
+      match[2] === undefined
+        ? min
+        : match[2] === ""
+          ? Number.POSITIVE_INFINITY
+          : Number(match[2]);
+    let endIdx = startIdx + match[0].length;
+    if (pattern[endIdx] === "?") {
+      endIdx += 1;
+    }
+    return { endIdx, isRepeating: max > 1 };
+  }
+  return null;
+}
+
+function assertSafeRegexPattern(pattern: string, fieldName: string): void {
+  if (pattern.length > MAX_SAFE_REGEX_LENGTH) {
+    throw new RedChalkError(
+      `Invalid value for ${fieldName}: unsafe regular expression (exceeds maximum length of ${MAX_SAFE_REGEX_LENGTH} characters).`,
+    );
+  }
+
+  let inCharClass = false;
+  const groupStack: Array<{ hasQuantifier: boolean }> = [];
+
+  const markEnclosingGroupsQuantified = (): void => {
+    for (const group of groupStack) {
+      group.hasQuantifier = true;
+    }
+  };
+
+  let i = 0;
+  while (i < pattern.length) {
+    const ch = pattern[i];
+    if (inCharClass) {
+      if (ch === "\\") {
+        i += 2;
+        continue;
+      }
+      if (ch === "]") {
+        inCharClass = false;
+        const quant = readRegexQuantifier(pattern, i + 1);
+        if (quant !== null) {
+          markEnclosingGroupsQuantified();
+          i = quant.endIdx;
+          continue;
+        }
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === "\\") {
+      const next = pattern[i + 1];
+      if (next !== undefined && next >= "1" && next <= "9") {
+        throw new RedChalkError(
+          `Invalid value for ${fieldName}: unsafe regular expression (backreference \`\\${next}\` is not allowed).`,
+        );
+      }
+      if (next === "k" && pattern[i + 2] === "<") {
+        throw new RedChalkError(
+          `Invalid value for ${fieldName}: unsafe regular expression (named backreferences are not allowed).`,
+        );
+      }
+      i += 2;
+      const quant = readRegexQuantifier(pattern, i);
+      if (quant !== null) {
+        markEnclosingGroupsQuantified();
+        i = quant.endIdx;
+      }
+      continue;
+    }
+
+    if (ch === "[") {
+      inCharClass = true;
+      i += 1;
+      continue;
+    }
+
+    if (ch === "(") {
+      groupStack.push({ hasQuantifier: false });
+      i += 1;
+      if (pattern[i] === "?") {
+        i += 1;
+        const marker = pattern[i];
+        if (marker === ":" || marker === "=" || marker === "!") {
+          i += 1;
+        } else if (marker === "<") {
+          if (pattern[i + 1] === "=" || pattern[i + 1] === "!") {
+            i += 2;
+          } else {
+            const closeAngle = pattern.indexOf(">", i + 1);
+            if (closeAngle !== -1) {
+              i = closeAngle + 1;
+            }
+          }
+        } else {
+          const colonIdx = pattern.indexOf(":", i);
+          if (
+            colonIdx !== -1 &&
+            /^[ims-]+$/.test(pattern.slice(i, colonIdx))
+          ) {
+            i = colonIdx + 1;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (ch === ")") {
+      const closedGroup = groupStack.pop();
+      i += 1;
+      const quant = readRegexQuantifier(pattern, i);
+      if (quant !== null) {
+        if (quant.isRepeating && closedGroup?.hasQuantifier === true) {
+          throw new RedChalkError(
+            `Invalid value for ${fieldName}: unsafe regular expression (nested quantifiers are not allowed).`,
+          );
+        }
+        markEnclosingGroupsQuantified();
+        i = quant.endIdx;
+      }
+      continue;
+    }
+
+    if (ch === "|" || ch === "^" || ch === "$") {
+      i += 1;
+      continue;
+    }
+
+    i += 1;
+    const quant = readRegexQuantifier(pattern, i);
+    if (quant !== null) {
+      markEnclosingGroupsQuantified();
+      i = quant.endIdx;
+    }
+  }
+}
+
+export function compileSafeRegex(
+  pattern: string,
+  fieldName: string,
+  flags = "i",
+): RegExp {
+  assertSafeRegexPattern(pattern, fieldName);
+  try {
+    return new RegExp(pattern, flags);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new RedChalkError(
+      `Invalid value for ${fieldName}: invalid regular expression (${detail}).`,
+      { cause: error },
+    );
+  }
+}
+
+export const DEFAULT_TENANT_COLUMNS = [
+  "tenant_id",
+  "organization_id",
+  "org_id",
+  "workspace_id",
 ] as const;
 
 export const DEFAULT_CONFIG: ResolvedRedChalkConfig = {
@@ -39,6 +243,9 @@ export const DEFAULT_CONFIG: ResolvedRedChalkConfig = {
   ux: {
     headless: true,
   },
+  pwa: {},
+  security: {},
+  finops: {},
 };
 
 const ALLOWED_TOP_LEVEL_KEYS = new Set([
@@ -49,7 +256,11 @@ const ALLOWED_TOP_LEVEL_KEYS = new Set([
   "queues",
   "nestjs",
   "ux",
+  "pwa",
+  "security",
+  "finops",
   "localRulesDir",
+  "statsFile",
 ]);
 
 const DATABASE_DIALECTS = new Set(["postgres", "mysql", "sqlite"]);
@@ -112,6 +323,80 @@ function readOptionalBoolean(
     );
   }
   return value;
+}
+
+function readOptionalStringArray(
+  raw: Record<string, unknown>,
+  key: string,
+  sectionLabel: string,
+  configPath: string,
+): readonly string[] | undefined {
+  const value = raw[key];
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+    throw new RedChalkError(
+      `Invalid value for ${sectionLabel}.${key} in ${configPath}: expected an array of strings.`,
+    );
+  }
+  return [...value];
+}
+
+function readOptionalNumber(
+  raw: Record<string, unknown>,
+  key: string,
+  sectionLabel: string,
+  configPath: string,
+  bounds?: { readonly min?: number; readonly positive?: boolean },
+): number | undefined {
+  const value = raw[key];
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new RedChalkError(
+      `Invalid value for ${sectionLabel}.${key} in ${configPath}: expected a finite number.`,
+    );
+  }
+  if (bounds?.positive && value <= 0) {
+    throw new RedChalkError(
+      `Invalid value for ${sectionLabel}.${key} in ${configPath}: expected a positive number.`,
+    );
+  }
+  if (bounds?.min !== undefined && value < bounds.min) {
+    throw new RedChalkError(
+      `Invalid value for ${sectionLabel}.${key} in ${configPath}: expected a number >= ${bounds.min}.`,
+    );
+  }
+  return value;
+}
+
+function readOptionalHttpStatusArray(
+  raw: Record<string, unknown>,
+  key: string,
+  sectionLabel: string,
+  configPath: string,
+): readonly number[] | undefined {
+  const value = raw[key];
+  if (value === undefined) {
+    return undefined;
+  }
+  if (
+    !Array.isArray(value) ||
+    value.some(
+      (item) =>
+        typeof item !== "number" ||
+        !Number.isInteger(item) ||
+        item < 100 ||
+        item > 599,
+    )
+  ) {
+    throw new RedChalkError(
+      `Invalid value for ${sectionLabel}.${key} in ${configPath}: expected an array of HTTP status integers (100-599).`,
+    );
+  }
+  return [...value];
 }
 
 function validateTiers(
@@ -196,7 +481,14 @@ function validateDatabase(raw: unknown, configPath: string): DatabaseConfig {
   }
   assertAllowedKeys(
     raw,
-    new Set(["schemaPath", "migrationsDir", "dialect"]),
+    new Set([
+      "schemaPath",
+      "migrationsDir",
+      "dialect",
+      "tenantColumns",
+      "rlsExemptTables",
+      "financialColumnPattern",
+    ]),
     "database",
     configPath,
   );
@@ -214,6 +506,30 @@ function validateDatabase(raw: unknown, configPath: string): DatabaseConfig {
       `Invalid value for database.dialect in ${configPath}: expected "postgres", "mysql", or "sqlite".`,
     );
   }
+  const tenantColumns = readOptionalStringArray(
+    raw,
+    "tenantColumns",
+    "database",
+    configPath,
+  );
+  const rlsExemptTables = readOptionalStringArray(
+    raw,
+    "rlsExemptTables",
+    "database",
+    configPath,
+  );
+  const financialColumnPattern = readOptionalString(
+    raw,
+    "financialColumnPattern",
+    "database",
+    configPath,
+  );
+  if (financialColumnPattern !== undefined) {
+    compileSafeRegex(
+      financialColumnPattern,
+      `database.financialColumnPattern in ${configPath}`,
+    );
+  }
 
   return {
     ...(schemaPath !== undefined ? { schemaPath } : {}),
@@ -221,6 +537,9 @@ function validateDatabase(raw: unknown, configPath: string): DatabaseConfig {
     ...(dialect === "postgres" || dialect === "mysql" || dialect === "sqlite"
       ? { dialect }
       : {}),
+    ...(tenantColumns !== undefined ? { tenantColumns } : {}),
+    ...(rlsExemptTables !== undefined ? { rlsExemptTables } : {}),
+    ...(financialColumnPattern !== undefined ? { financialColumnPattern } : {}),
   };
 }
 
@@ -233,7 +552,12 @@ function validateQueues(raw: unknown, configPath: string): QueuesConfig {
       `Invalid "queues" section in ${configPath}: expected an object.`,
     );
   }
-  assertAllowedKeys(raw, new Set(["provider", "dir"]), "queues", configPath);
+  assertAllowedKeys(
+    raw,
+    new Set(["provider", "dir", "requireBackoff"]),
+    "queues",
+    configPath,
+  );
 
   const provider = readOptionalString(raw, "provider", "queues", configPath);
   if (provider !== undefined && !QUEUE_PROVIDERS.has(provider)) {
@@ -242,6 +566,12 @@ function validateQueues(raw: unknown, configPath: string): QueuesConfig {
     );
   }
   const dir = readOptionalString(raw, "dir", "queues", configPath);
+  const requireBackoff = readOptionalBoolean(
+    raw,
+    "requireBackoff",
+    "queues",
+    configPath,
+  );
 
   return {
     ...(provider === "bullmq" ||
@@ -251,6 +581,7 @@ function validateQueues(raw: unknown, configPath: string): QueuesConfig {
       ? { provider }
       : {}),
     ...(dir !== undefined ? { dir } : {}),
+    ...(requireBackoff !== undefined ? { requireBackoff } : {}),
   };
 }
 
@@ -265,7 +596,13 @@ function validateNestjs(raw: unknown, configPath: string): NestjsConfig {
   }
   assertAllowedKeys(
     raw,
-    new Set(["enabled", "srcDir", "modulesDir"]),
+    new Set([
+      "enabled",
+      "srcDir",
+      "modulesDir",
+      "mainFile",
+      "requireGlobalAuthGuard",
+    ]),
     "nestjs",
     configPath,
   );
@@ -273,11 +610,20 @@ function validateNestjs(raw: unknown, configPath: string): NestjsConfig {
   const enabled = readOptionalBoolean(raw, "enabled", "nestjs", configPath);
   const srcDir = readOptionalString(raw, "srcDir", "nestjs", configPath);
   const modulesDir = readOptionalString(raw, "modulesDir", "nestjs", configPath);
+  const mainFile = readOptionalString(raw, "mainFile", "nestjs", configPath);
+  const requireGlobalAuthGuard = readOptionalBoolean(
+    raw,
+    "requireGlobalAuthGuard",
+    "nestjs",
+    configPath,
+  );
 
   return {
     ...(enabled !== undefined ? { enabled } : {}),
     ...(srcDir !== undefined ? { srcDir } : {}),
     ...(modulesDir !== undefined ? { modulesDir } : {}),
+    ...(mainFile !== undefined ? { mainFile } : {}),
+    ...(requireGlobalAuthGuard !== undefined ? { requireGlobalAuthGuard } : {}),
   };
 }
 
@@ -292,24 +638,51 @@ function validateUx(raw: unknown, configPath: string): UxConfig {
   }
   assertAllowedKeys(
     raw,
-    new Set(["baseUrl", "viewports", "routes", "headless"]),
+    new Set([
+      "baseUrl",
+      "viewports",
+      "routes",
+      "headless",
+      "navigationTimeoutMs",
+      "maxCls",
+      "minTouchTargetPx",
+      "allowedErrorStatuses",
+      "apiPathPrefix",
+    ]),
     "ux",
     configPath,
   );
 
   const baseUrl = readOptionalString(raw, "baseUrl", "ux", configPath);
   const headless = readOptionalBoolean(raw, "headless", "ux", configPath);
-
-  let routes: readonly string[] | undefined;
-  if (raw["routes"] !== undefined) {
-    const rawRoutes = raw["routes"];
-    if (!Array.isArray(rawRoutes) || rawRoutes.some((r) => typeof r !== "string")) {
-      throw new RedChalkError(
-        `Invalid value for ux.routes in ${configPath}: expected an array of strings.`,
-      );
-    }
-    routes = rawRoutes;
-  }
+  const routes = readOptionalStringArray(raw, "routes", "ux", configPath);
+  const navigationTimeoutMs = readOptionalNumber(
+    raw,
+    "navigationTimeoutMs",
+    "ux",
+    configPath,
+    { positive: true },
+  );
+  const maxCls = readOptionalNumber(raw, "maxCls", "ux", configPath, { min: 0 });
+  const minTouchTargetPx = readOptionalNumber(
+    raw,
+    "minTouchTargetPx",
+    "ux",
+    configPath,
+    { positive: true },
+  );
+  const allowedErrorStatuses = readOptionalHttpStatusArray(
+    raw,
+    "allowedErrorStatuses",
+    "ux",
+    configPath,
+  );
+  const apiPathPrefix = readOptionalString(
+    raw,
+    "apiPathPrefix",
+    "ux",
+    configPath,
+  );
 
   let viewports: readonly UxViewport[] | undefined;
   if (raw["viewports"] !== undefined) {
@@ -345,6 +718,116 @@ function validateUx(raw: unknown, configPath: string): UxConfig {
     ...(viewports !== undefined ? { viewports } : {}),
     ...(routes !== undefined ? { routes } : {}),
     ...(headless !== undefined ? { headless } : {}),
+    ...(navigationTimeoutMs !== undefined ? { navigationTimeoutMs } : {}),
+    ...(maxCls !== undefined ? { maxCls } : {}),
+    ...(minTouchTargetPx !== undefined ? { minTouchTargetPx } : {}),
+    ...(allowedErrorStatuses !== undefined ? { allowedErrorStatuses } : {}),
+    ...(apiPathPrefix !== undefined ? { apiPathPrefix } : {}),
+  };
+}
+
+function validatePwa(raw: unknown, configPath: string): PwaConfig {
+  if (raw === undefined) {
+    return DEFAULT_CONFIG.pwa ?? {};
+  }
+  if (!isPlainObject(raw)) {
+    throw new RedChalkError(
+      `Invalid "pwa" section in ${configPath}: expected an object.`,
+    );
+  }
+  assertAllowedKeys(
+    raw,
+    new Set([
+      "enabled",
+      "manifestPath",
+      "swPath",
+      "htmlFiles",
+      "publicDir",
+      "apiPathPrefix",
+    ]),
+    "pwa",
+    configPath,
+  );
+
+  const enabled = readOptionalBoolean(raw, "enabled", "pwa", configPath);
+  const manifestPath = readOptionalString(raw, "manifestPath", "pwa", configPath);
+  const swPath = readOptionalString(raw, "swPath", "pwa", configPath);
+  const htmlFiles = readOptionalStringArray(raw, "htmlFiles", "pwa", configPath);
+  const publicDir = readOptionalString(raw, "publicDir", "pwa", configPath);
+  const apiPathPrefix = readOptionalString(
+    raw,
+    "apiPathPrefix",
+    "pwa",
+    configPath,
+  );
+
+  return {
+    ...(enabled !== undefined ? { enabled } : {}),
+    ...(manifestPath !== undefined ? { manifestPath } : {}),
+    ...(swPath !== undefined ? { swPath } : {}),
+    ...(htmlFiles !== undefined ? { htmlFiles } : {}),
+    ...(publicDir !== undefined ? { publicDir } : {}),
+    ...(apiPathPrefix !== undefined ? { apiPathPrefix } : {}),
+  };
+}
+
+function validateSecurity(raw: unknown, configPath: string): SecurityConfig {
+  if (raw === undefined) {
+    return DEFAULT_CONFIG.security ?? {};
+  }
+  if (!isPlainObject(raw)) {
+    throw new RedChalkError(
+      `Invalid "security" section in ${configPath}: expected an object.`,
+    );
+  }
+  assertAllowedKeys(
+    raw,
+    new Set(["requireCsp", "allowUnsafeInlineScript", "requireHsts"]),
+    "security",
+    configPath,
+  );
+
+  const requireCsp = readOptionalBoolean(raw, "requireCsp", "security", configPath);
+  const allowUnsafeInlineScript = readOptionalBoolean(
+    raw,
+    "allowUnsafeInlineScript",
+    "security",
+    configPath,
+  );
+  const requireHsts = readOptionalBoolean(
+    raw,
+    "requireHsts",
+    "security",
+    configPath,
+  );
+
+  return {
+    ...(requireCsp !== undefined ? { requireCsp } : {}),
+    ...(allowUnsafeInlineScript !== undefined ? { allowUnsafeInlineScript } : {}),
+    ...(requireHsts !== undefined ? { requireHsts } : {}),
+  };
+}
+
+function validateFinops(raw: unknown, configPath: string): FinopsConfig {
+  if (raw === undefined) {
+    return DEFAULT_CONFIG.finops ?? {};
+  }
+  if (!isPlainObject(raw)) {
+    throw new RedChalkError(
+      `Invalid "finops" section in ${configPath}: expected an object.`,
+    );
+  }
+  assertAllowedKeys(raw, new Set(["llmClients"]), "finops", configPath);
+
+  const llmClients = readOptionalStringArray(
+    raw,
+    "llmClients",
+    "finops",
+    configPath,
+  );
+
+  return {
+    ...(llmClients !== undefined ? { llmClients } : {}),
   };
 }
 
@@ -364,6 +847,17 @@ function validateConfig(raw: unknown, configPath: string): ResolvedRedChalkConfi
     );
   }
 
+  const rawStatsFile = raw["statsFile"];
+  let statsFile: string | undefined;
+  if (rawStatsFile !== undefined) {
+    if (typeof rawStatsFile !== "string" || rawStatsFile.trim().length === 0) {
+      throw new RedChalkError(
+        `Invalid "statsFile" in ${configPath}: expected a non-empty string path.`,
+      );
+    }
+    statsFile = rawStatsFile.trim();
+  }
+
   const base: ResolvedRedChalkConfig = {
     tiers: validateTiers(raw["tiers"], configPath),
     rules: validateRules(raw["rules"], configPath),
@@ -372,12 +866,16 @@ function validateConfig(raw: unknown, configPath: string): ResolvedRedChalkConfi
     queues: validateQueues(raw["queues"], configPath),
     nestjs: validateNestjs(raw["nestjs"], configPath),
     ux: validateUx(raw["ux"], configPath),
+    pwa: validatePwa(raw["pwa"], configPath),
+    security: validateSecurity(raw["security"], configPath),
+    finops: validateFinops(raw["finops"], configPath),
   };
 
-  if (localRulesDir !== undefined) {
-    return { ...base, localRulesDir };
-  }
-  return base;
+  return {
+    ...base,
+    ...(localRulesDir !== undefined ? { localRulesDir } : {}),
+    ...(statsFile !== undefined ? { statsFile } : {}),
+  };
 }
 
 export interface LoadConfigOptions {

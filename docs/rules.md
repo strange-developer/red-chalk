@@ -8,7 +8,744 @@ Run `pnpm docs:gen` after updating any rule definition in `src/rules/`. CI verif
 
 | Code | Tier | Default Severity | Title |
 | :--- | :--- | :--- | :--- |
+| [NEST-001](#nest-001) | `arch` | `error` | Enforce NestJS bootstrap safety invariants |
+| [PERF-001](#perf-001) | `static` | `warn` | Avoid expensive Intl and RegExp allocations inside loops |
+| [PERF-002](#perf-002) | `static` | `error` | Require explicit max token limits on LLM requests |
+| [PERF-003](#perf-003) | `static` | `warn` | Require cleanup and visibility guards for frontend polling intervals |
+| [PG-001](#pg-001) | `static` | `error` | Guard destructive SQL operations in forward migrations |
+| [PG-002](#pg-002) | `arch` | `error` | Harden PostgreSQL SECURITY DEFINER functions |
+| [PG-003](#pg-003) | `arch` | `warn` | Index PostgreSQL foreign keys and remove redundant prefix indexes |
+| [PG-004](#pg-004) | `arch` | `error` | Require PostgreSQL Row Level Security and policies on tenant tables |
+| [PG-005](#pg-005) | `static` | `error` | Disallow float monetary columns and unsafe SKIP LOCKED cursors |
+| [PWA-001](#pwa-001) | `arch` | `error` | Validate PWA web app manifest, PNG icons, and HTML metadata parity |
+| [PWA-002](#pwa-002) | `static` | `error` | Enforce safe Service Worker lifecycle and caching guards |
+| [PWA-003](#pwa-003) | `ux` | `error` | Enforce live PWA cache headers, CSP compatibility, and Cache Storage hygiene |
+| [REL-001](#rel-001) | `static` | `error` | Require explicit timeouts on outbound HTTP requests |
+| [REL-002](#rel-002) | `static` | `error` | Require bounded DB and Redis connection pool settings |
+| [REL-003](#rel-003) | `static` | `error` | Disallow external network I/O inside database transactions |
+| [REL-004](#rel-004) | `static` | `error` | Require bounded retry, backoff, retention, and concurrency on queues |
+| [TEST-001](#test-001) | `static` | `error` | Disallow fixed sleeps in tests |
+| [TEST-002](#test-002) | `static` | `error` | Disallow mocked databases in integration tests |
 | [TS-001](#ts-001) | `static` | `error` | Disallow TypeScript escape hatches |
+| [UX-001](#ux-001) | `ux` | `error` | Disallow runtime console, page, and HTTP errors |
+| [UX-002](#ux-002) | `ux` | `error` | Disallow horizontal layout overflow |
+| [UX-003](#ux-003) | `ux` | `warn` | Enforce minimum mobile touch target size |
+| [UX-004](#ux-004) | `ux` | `error` | Enforce CLS budget and explicit media dimensions |
+| [UX-005](#ux-005) | `ux` | `error` | Enforce live HTTP security headers and API cache-control |
+
+<a id="nest-001"></a>
+
+## NEST-001 — Enforce NestJS bootstrap safety invariants
+
+- **Tier:** `arch`
+- **Default severity:** `error`
+- **Config keys:** `tiers.arch`, `nestjs.enabled`, `nestjs.srcDir`, `nestjs.modulesDir`, `nestjs.mainFile`, `nestjs.requireGlobalAuthGuard`, `rules.NEST-001`, `ignore`
+- **Docs URL:** `docs/rules.md#nest-001`
+
+Auto-enabled when `@nestjs/core` is found in any non-ignored `package.json` (or when `nestjs.enabled` is `true`). Scans non-test TypeScript files in each NestJS app's source directory to verify `enableShutdownHooks()`, global strict `ValidationPipe` (`whitelist: true` and `forbidNonWhitelisted: true`) or custom `APP_PIPE`, global exception filter, and global auth guard.
+
+### Remediation
+
+Ensure every NestJS application enables `app.enableShutdownHooks()`, registers a global strict `ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })` (or custom validation `APP_PIPE`), registers a global exception filter (`useGlobalFilters` or `APP_FILTER`), and registers a global auth guard (`useGlobalGuards` or `APP_GUARD`, unless `nestjs.requireGlobalAuthGuard: false`).
+
+### Bad
+
+```ts
+import { NestFactory } from '@nestjs/core';
+import { AppModule } from './app.module';
+
+async function bootstrap() {
+  const app = await NestFactory.create(AppModule);
+  await app.listen(3000);
+}
+bootstrap();
+```
+
+### Good
+
+```ts
+import { ValidationPipe } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
+import { AppModule } from './app.module';
+import { GlobalExceptionFilter } from './filters/global-exception.filter';
+import { JwtAuthGuard } from './guards/jwt-auth.guard';
+
+async function bootstrap() {
+  const app = await NestFactory.create(AppModule);
+  app.enableShutdownHooks();
+  app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
+  app.useGlobalFilters(new GlobalExceptionFilter());
+  app.useGlobalGuards(new JwtAuthGuard());
+  await app.listen(3000);
+}
+bootstrap();
+```
+
+<a id="perf-001"></a>
+
+## PERF-001 — Avoid expensive Intl and RegExp allocations inside loops
+
+- **Tier:** `static`
+- **Default severity:** `warn`
+- **Config keys:** `tiers.static`, `rules.PERF-001`, `ignore`
+- **Docs URL:** `docs/rules.md#perf-001`
+
+Flags `new Intl.*Format`/`Collator`/`PluralRules`/`Segmenter` and static or non-loop-local `new RegExp(...)` inside `for`/`while`/`do` loops or `.map`/`.forEach`/`.filter`/`.reduce`/`.flatMap` callbacks.
+
+### Remediation
+
+Hoist `new Intl.*` formatter/collator/segmenter instances and static `new RegExp(...)` expressions out of loops and array iteration callbacks into module or enclosing scope.
+
+### Bad
+
+```ts
+const labels = values.map((v) => new Intl.NumberFormat('en-US').format(v));
+for (const line of lines) {
+  if (new RegExp("^error:", "i").test(line)) count += 1;
+}
+```
+
+### Good
+
+```ts
+const numberFormatter = new Intl.NumberFormat('en-US');
+const labels = values.map((v) => numberFormatter.format(v));
+const errorPrefix = new RegExp("^error:", "i");
+for (const line of lines) {
+  if (errorPrefix.test(line)) count += 1;
+}
+```
+
+<a id="perf-002"></a>
+
+## PERF-002 — Require explicit max token limits on LLM requests
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `finops.llmClients`, `tiers.static`, `rules.PERF-002`, `ignore`
+- **Docs URL:** `docs/rules.md#perf-002`
+
+Import-gated for `openai`, `@anthropic-ai/sdk`, `@google/genai`, `@google/generative-ai`, `ai`, and configured `finops.llmClients`: flags literal LLM request configs without a spread that omit or invalidate `max_tokens`/`max_completion_tokens`/`max_output_tokens`/`maxOutputTokens`/`maxTokens`.
+
+### Remediation
+
+Always set an explicit, finite positive output token limit (`max_tokens`, `max_completion_tokens`, `max_output_tokens`, `maxOutputTokens`, or `maxTokens`) on LLM generation requests.
+
+### Bad
+
+```ts
+import OpenAI from "openai";
+const openai = new OpenAI();
+await openai.chat.completions.create({ model: "gpt-4o", messages: [] });
+```
+
+### Good
+
+```ts
+import OpenAI from "openai";
+const openai = new OpenAI();
+await openai.chat.completions.create({ model: "gpt-4o", messages: [], max_completion_tokens: 1024 });
+```
+
+<a id="perf-003"></a>
+
+## PERF-003 — Require cleanup and visibility guards for frontend polling intervals
+
+- **Tier:** `static`
+- **Default severity:** `warn`
+- **Config keys:** `tiers.static`, `rules.PERF-003`, `ignore`
+- **Docs URL:** `docs/rules.md#perf-003`
+
+Frontend-gated (`.tsx`/`.jsx`, UI framework imports, or `window`/`document` usage): always flags discarded `setInterval()` handles or missing `clearInterval()` in the file. Requires a `document.hidden`/`visibilityState`/`visibilitychange` guard only when the interval performs async or network polling.
+
+### Remediation
+
+Store the `setInterval` handle, call `clearInterval(handle)` on cleanup/unmount, and guard async/network polling callbacks with `document.hidden` / `document.visibilityState` or a `visibilitychange` listener.
+
+### Bad
+
+```tsx
+import { useEffect } from "react";
+
+export function StatusPoller() {
+  useEffect(() => {
+    setInterval(async () => { await fetch("/api/status"); }, 5000);
+  }, []);
+  return null;
+}
+```
+
+### Good
+
+```tsx
+import { useEffect } from "react";
+
+export function StatusPoller() {
+  useEffect(() => {
+    const id = setInterval(async () => {
+      if (document.hidden) return;
+      await fetch("/api/status", { signal: AbortSignal.timeout(4000) });
+    }, 5000);
+    return () => clearInterval(id);
+  }, []);
+  return null;
+}
+```
+
+<a id="pg-001"></a>
+
+## PG-001 — Guard destructive SQL operations in forward migrations
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `database.migrationsDir`, `database.dialect`, `tiers.static`, `rules.PG-001`, `ignore`
+- **Docs URL:** `docs/rules.md#pg-001`
+
+Flags `DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, `DROP SCHEMA`, `DROP DATABASE`, and unfiltered `DELETE FROM` in forward PostgreSQL SQL migrations (including inside `DO $$ ... $$` blocks). Exempts rollback migrations (`*.down.sql`), `TEMP` tables created in the same migration, and statements annotated with `-- red-chalk-allow-destructive: <reason>`.
+
+### Remediation
+
+Use an expand-and-contract migration, filter `DELETE FROM` with a `WHERE` clause, or document intentional destruction with `-- red-chalk-allow-destructive: <reason>` above the statement.
+
+### Bad
+
+```sql
+DROP TABLE legacy_orders;
+ALTER TABLE users DROP COLUMN middle_name;
+TRUNCATE audit_logs;
+DELETE FROM sessions;
+```
+
+### Good
+
+```sql
+CREATE TEMP TABLE staging_ids (id uuid);
+TRUNCATE staging_ids;
+DROP TABLE staging_ids;
+
+-- red-chalk-allow-destructive: table deprecated and drained in 2026-01
+DROP TABLE legacy_orders;
+
+DELETE FROM sessions WHERE expires_at < now();
+```
+
+<a id="pg-002"></a>
+
+## PG-002 — Harden PostgreSQL SECURITY DEFINER functions
+
+- **Tier:** `arch`
+- **Default severity:** `error`
+- **Config keys:** `tiers.arch`, `database.migrationsDir`, `database.dialect`, `rules.PG-002`, `ignore`
+- **Docs URL:** `docs/rules.md#pg-002`
+
+Replays forward PostgreSQL migrations per migration root and flags live `SECURITY DEFINER` functions that lack a safe pinned `SET search_path` or do not revoke `EXECUTE` privileges from `PUBLIC`.
+
+### Remediation
+
+Pin a safe search_path (e.g. `SET search_path = ''` or `SET search_path = pg_catalog, pg_temp`) on every `SECURITY DEFINER` function and revoke PUBLIC execution (`REVOKE ALL ON FUNCTION ... FROM PUBLIC` or `ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC`).
+
+### Bad
+
+```sql
+CREATE FUNCTION public.audit_write(p_id uuid) RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+BEGIN
+  INSERT INTO audit_log(entity_id) VALUES (p_id);
+END;
+$$;
+```
+
+### Good
+
+```sql
+CREATE FUNCTION public.audit_write(p_id uuid) RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  INSERT INTO public.audit_log(entity_id) VALUES (p_id);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.audit_write(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.audit_write(uuid) TO app_user;
+```
+
+<a id="pg-003"></a>
+
+## PG-003 — Index PostgreSQL foreign keys and remove redundant prefix indexes
+
+- **Tier:** `arch`
+- **Default severity:** `warn`
+- **Config keys:** `tiers.arch`, `database.migrationsDir`, `database.dialect`, `rules.PG-003`, `ignore`
+- **Docs URL:** `docs/rules.md#pg-003`
+
+Replays forward PostgreSQL migrations per migration root and flags foreign keys lacking a supporting non-partial leading-prefix index/PK/UNIQUE, as well as non-unique non-partial btree indexes that are a left-prefix of another non-partial btree index or constraint on the same table.
+
+### Remediation
+
+Create a non-partial index whose leading columns cover each foreign key, and drop non-unique non-partial btree indexes that are a strict left-prefix of another non-partial btree index or constraint.
+
+### Bad
+
+```sql
+CREATE TABLE orders (
+  id uuid PRIMARY KEY,
+  user_id uuid NOT NULL REFERENCES users(id),
+  tenant_id uuid NOT NULL,
+  created_at timestamptz NOT NULL
+);
+
+CREATE INDEX idx_orders_tenant ON orders (tenant_id);
+CREATE INDEX idx_orders_tenant_created ON orders (tenant_id, created_at);
+```
+
+### Good
+
+```sql
+CREATE TABLE orders (
+  id uuid PRIMARY KEY,
+  user_id uuid NOT NULL REFERENCES users(id),
+  tenant_id uuid NOT NULL,
+  created_at timestamptz NOT NULL
+);
+
+CREATE INDEX idx_orders_user_id ON orders (user_id);
+CREATE INDEX idx_orders_tenant_created ON orders (tenant_id, created_at);
+```
+
+<a id="pg-004"></a>
+
+## PG-004 — Require PostgreSQL Row Level Security and policies on tenant tables
+
+- **Tier:** `arch`
+- **Default severity:** `error`
+- **Config keys:** `tiers.arch`, `database.migrationsDir`, `database.dialect`, `database.tenantColumns`, `database.rlsExemptTables`, `rules.PG-004`, `ignore`
+- **Docs URL:** `docs/rules.md#pg-004`
+
+Replays forward PostgreSQL migrations per migration root and flags live tables containing a configured tenant column (not in `database.rlsExemptTables`) that are missing `ENABLE ROW LEVEL SECURITY` or have zero active `CREATE POLICY` definitions.
+
+### Remediation
+
+Enable Row Level Security (`ALTER TABLE <table_name> ENABLE ROW LEVEL SECURITY;`) and define at least one `CREATE POLICY` on every multi-tenant table (also add `FORCE ROW LEVEL SECURITY` if the application connects as the table owner). Exempt non-tenant tables explicitly via `database.rlsExemptTables`.
+
+### Bad
+
+```sql
+CREATE TABLE invoices (
+  id uuid PRIMARY KEY,
+  tenant_id uuid NOT NULL,
+  total_cents bigint NOT NULL
+);
+```
+
+### Good
+
+```sql
+CREATE TABLE invoices (
+  id uuid PRIMARY KEY,
+  tenant_id uuid NOT NULL,
+  total_cents bigint NOT NULL
+);
+
+ALTER TABLE invoices ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY invoices_tenant_isolation ON invoices
+  USING (tenant_id = current_setting('app.tenant_id', true)::uuid);
+```
+
+<a id="pg-005"></a>
+
+## PG-005 — Disallow float monetary columns and unsafe SKIP LOCKED cursors
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `database.migrationsDir`, `database.dialect`, `database.financialColumnPattern`, `tiers.static`, `rules.PG-005`, `ignore`
+- **Docs URL:** `docs/rules.md#pg-005`
+
+Flags (1) floating-point column types (`FLOAT`, `FLOAT4`, `FLOAT8`, `REAL`, `DOUBLE PRECISION`) on strictly monetary columns in forward PostgreSQL migrations, and (2) `FOR [NO KEY] UPDATE ... SKIP LOCKED` combined with monotonic `id`/`seq`/`cursor > $...` predicates in SQL migrations and non-test TS/JS SQL literals.
+
+### Remediation
+
+Use exact fixed-point `NUMERIC(precision, scale)` / `DECIMAL(precision, scale)` or integer minor units (`BIGINT` cents) instead of floating-point types for monetary columns. Remove the monotonic `id`/`seq`/`cursor > $...` cursor predicate when polling with `FOR UPDATE SKIP LOCKED` (or use explicit state/claim columns so skipped rows are not permanently skipped).
+
+### Bad
+
+```sql
+CREATE TABLE invoices (id bigint PRIMARY KEY, amount double precision NOT NULL);
+
+SELECT id, payload FROM outbox WHERE id > $1 ORDER BY id LIMIT 10 FOR UPDATE SKIP LOCKED;
+```
+
+### Good
+
+```sql
+CREATE TABLE invoices (id bigint PRIMARY KEY, amount numeric(12, 2) NOT NULL, error_rate double precision);
+
+SELECT id, payload FROM outbox WHERE status = 'pending' ORDER BY created_at LIMIT 10 FOR UPDATE SKIP LOCKED;
+```
+
+<a id="pwa-001"></a>
+
+## PWA-001 — Validate PWA web app manifest, PNG icons, and HTML metadata parity
+
+- **Tier:** `arch`
+- **Default severity:** `error`
+- **Config keys:** `tiers.arch`, `pwa.enabled`, `pwa.manifestPath`, `pwa.htmlFiles`, `pwa.publicDir`, `rules.PWA-001`, `ignore`
+- **Docs URL:** `docs/rules.md#pwa-001`
+
+Auto-enabled when a web app manifest is discovered (ignoring browser-extension `manifest_version` and build-output manifests) or when `pwa.enabled` is `true`. Validates manifest JSON, required fields, `192x192` and `512x512` icons, bans combined `any maskable` purpose, verifies 24-byte PNG `IHDR` dimensions against `sizes`, and checks HTML `<link rel="manifest">`, `theme-color`, and `apple-touch-icon` parity when HTML files are present.
+
+### Remediation
+
+Provide a valid JSON Web App Manifest with `name`/`short_name`, `start_url`, a valid `display` mode (`standalone`, `fullscreen`, or `minimal-ui`), separate `192x192` and `512x512` icons whose PNG `IHDR` dimensions match `sizes` (never combining `any` and `maskable` in one icon `purpose`), and matching HTML `<link rel="manifest">`, `<meta name="theme-color">`, and `<link rel="apple-touch-icon">` tags.
+
+### Bad
+
+```json
+{
+  "name": "My App",
+  "display": "browser",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
+```
+
+### Good
+
+```json
+{
+  "name": "My App",
+  "short_name": "MyApp",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
+```
+
+<a id="pwa-002"></a>
+
+## PWA-002 — Enforce safe Service Worker lifecycle and caching guards
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `pwa.enabled`, `pwa.swPath`, `pwa.apiPathPrefix`, `ux.apiPathPrefix`, `tiers.static`, `rules.PWA-002`, `ignore`
+- **Docs URL:** `docs/rules.md#pwa-002`
+
+Auto-enabled when a Service Worker file is detected (or `pwa.enabled: true`). Bans blind `skipWaiting()` in `install`, requires `apiPathPrefix` exclusion and `Cache-Control` (`no-store`/`private`), `Authorization`, and `Set-Cookie` guards before `cache.put`/`cache.add` in `fetch`, and requires `caches.delete(...)` in `activate` when caches are opened.
+
+### Remediation
+
+Do not call `skipWaiting()` unconditionally inside the `install` event handler; trigger `self.skipWaiting()` from a `message` event listener after user confirmation so active tabs do not break on mismatched chunks. Before calling `cache.put`/`cache.add` inside the `fetch` handler, exclude `apiPathPrefix` requests and guard against responses with `Cache-Control: no-store`/`private`, `Authorization` request headers, and `Set-Cookie` response headers. Add an `activate` event listener that prunes obsolete cache versions with `caches.delete(...)` whenever the Service Worker opens caches.
+
+### Bad
+
+```ts
+self.addEventListener("install", () => {
+  self.skipWaiting();
+});
+self.addEventListener("fetch", (event) => {
+  event.respondWith(caches.open('v1').then(async (cache) => {
+    const res = await fetch(event.request);
+    await cache.put(event.request, res.clone());
+    return res;
+  }));
+});
+```
+
+### Good
+
+```ts
+self.addEventListener("message", (event) => {
+  if (event.data?.type === "SKIP_WAITING") self.skipWaiting();
+});
+self.addEventListener("activate", (event) => {
+  event.waitUntil(caches.keys().then((keys) => Promise.all(
+    keys.filter((k) => k !== "v2").map((k) => caches.delete(k)),
+  )));
+});
+self.addEventListener("fetch", (event) => {
+  const url = new URL(event.request.url);
+  if (url.pathname.startsWith("/api/")) return;
+  if (event.request.headers.get("Authorization")) return;
+  event.respondWith((async () => {
+    const res = await fetch(event.request);
+    const cc = res.headers.get("Cache-Control") || "";
+    if (cc.includes("no-store") || cc.includes("private") || res.headers.has("Set-Cookie")) return res;
+    const cache = await caches.open("v2");
+    await cache.put(event.request, res.clone());
+    return res;
+  })());
+});
+```
+
+<a id="pwa-003"></a>
+
+## PWA-003 — Enforce live PWA cache headers, CSP compatibility, and Cache Storage hygiene
+
+- **Tier:** `ux`
+- **Default severity:** `error`
+- **Config keys:** `tiers.ux`, `rules.PWA-003`, `ux.baseUrl`, `ux.routes`, `ux.viewports`, `ux.apiPathPrefix`, `pwa.enabled`, `pwa.apiPathPrefix`
+- **Docs URL:** `docs/rules.md#pwa-003`
+
+Auto-enabled when a live Service Worker, Web App Manifest, or Cache Storage bucket is detected (or when `pwa.enabled: true`). Verifies SW & manifest `Cache-Control` includes `no-cache`, `no-store`, or `max-age=0`; checks CSP `worker-src`/`manifest-src` safety when CSP is present; and ensures `window.caches` contains zero `apiPathPrefix` URLs.
+
+### Remediation
+
+Serve the live Service Worker and Web App Manifest with `Cache-Control` including `no-cache`, `no-store`, or `max-age=0`; ensure CSP `worker-src` and `manifest-src` permit same-origin PWA resources without wildcards; and never persist `apiPathPrefix` URLs inside `window.caches`.
+
+### Bad
+
+```http
+# Immutable caching on sw.js prevents clients from receiving updates:
+Cache-Control: public, max-age=31536000, immutable
+# CSP blocks service workers:
+Content-Security-Policy: default-src 'self'; worker-src 'none'
+```
+
+### Good
+
+```http
+# Revalidate SW and manifest on every check:
+Cache-Control: no-cache, must-revalidate
+# CSP permits same-origin workers and manifest:
+Content-Security-Policy: default-src 'self'; worker-src 'self'; manifest-src 'self'
+```
+
+<a id="rel-001"></a>
+
+## REL-001 — Require explicit timeouts on outbound HTTP requests
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.REL-001`, `ignore`
+- **Docs URL:** `docs/rules.md#rel-001`
+
+Flags outbound HTTP calls (`fetch`, `axios`, `undici.request`, `got`) missing explicit `timeout`/`signal` or setting disabled timeouts (`0`/`false`), and `ky` calls explicitly setting `timeout: false` or `timeout: 0`. Skips test files, declaration files, `Request` passthroughs, and Service Worker files.
+
+### Remediation
+
+Pass an explicit timeout/abort signal (e.g. `signal: AbortSignal.timeout(5000)` for `fetch`/`undici`, or a finite positive `timeout` for `axios`/`got`). Do not set `timeout: false` or `timeout: 0`.
+
+### Bad
+
+```ts
+const res = await fetch("https://api.example.com/users");
+await axios.get("https://api.example.com/users", { timeout: 0 });
+await ky.get("https://api.example.com/users", { timeout: false });
+```
+
+### Good
+
+```ts
+const res = await fetch("https://api.example.com/users", { signal: AbortSignal.timeout(5000) });
+await axios.get("https://api.example.com/users", { timeout: 5000 });
+await ky.get("https://api.example.com/users");
+```
+
+<a id="rel-002"></a>
+
+## REL-002 — Require bounded DB and Redis connection pool settings
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.REL-002`, `ignore`
+- **Docs URL:** `docs/rules.md#rel-002`
+
+Flags missing or unbounded pool/timeout configuration (`max`, `connectionTimeoutMillis`, `idleTimeoutMillis`, `connectTimeout`, `maxRetriesPerRequest`) for `pg`, `pg-pool`, `postgres`, `knex`, `mysql2`, `ioredis`, and `redis`. Exempts `maxRetriesPerRequest: null` when `bullmq` is imported in the same file.
+
+### Remediation
+
+Configure finite, positive pool bounds and timeouts (e.g. `max`, `connectionTimeoutMillis`, `idleTimeoutMillis`, `connectTimeout`). Avoid `0`, `Infinity`, or unbounded retry settings (`maxRetriesPerRequest: null` is only exempt when `bullmq` is imported in the same file).
+
+### Bad
+
+```ts
+import { Pool } from "pg";
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+const pool2 = new Pool({ max: 0, connectionTimeoutMillis: 0 });
+```
+
+### Good
+
+```ts
+import { Pool } from "pg";
+const pool = new Pool({ max: 10, connectionTimeoutMillis: 5000, idleTimeoutMillis: 30000 });
+```
+
+<a id="rel-003"></a>
+
+## REL-003 — Disallow external network I/O inside database transactions
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.REL-003`, `ignore`
+- **Docs URL:** `docs/rules.md#rel-003`
+
+Flags network I/O (`fetch`, `axios`, `got`, `ky`, `undici`, `http`/`https`, `sendMail`, `stripe`/`openai`/`anthropic` SDK calls) inside `.$transaction`/`.transaction` callbacks or SQL `BEGIN..COMMIT` blocks. Exempts non-invoked nested functions and `afterCommit`/`onCommit` callbacks.
+
+### Remediation
+
+Move external network I/O (HTTP requests, email sending, third-party SDK calls) outside database transactions. Run it before the transaction, after commit, or inside an `afterCommit`/`onCommit` callback (or enqueue an outbox job inside the transaction).
+
+### Bad
+
+```ts
+await prisma.$transaction(async (tx) => {
+  await tx.order.create({ data: { status: 'paid' } });
+  await fetch("https://api.example.com/notify", { signal: AbortSignal.timeout(5000) });
+});
+```
+
+### Good
+
+```ts
+const order = await prisma.$transaction(async (tx) => {
+  return tx.order.create({ data: { status: 'paid' } });
+});
+await fetch("https://api.example.com/notify", { signal: AbortSignal.timeout(5000) });
+```
+
+<a id="rel-004"></a>
+
+## REL-004 — Require bounded retry, backoff, retention, and concurrency on queues
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `queues.provider`, `queues.dir`, `queues.requireBackoff`, `tiers.static`, `rules.REL-004`, `ignore`
+- **Docs URL:** `docs/rules.md#rel-004`
+
+Import-gated for `bullmq` and `pg-boss`: flags missing/unbounded job retry `attempts`, missing `backoff` (when `attempts > 1` and `queues.requireBackoff !== false`), simultaneous `removeOnComplete: false` and `removeOnFail: false`, `Worker` missing `concurrency`, and pg-boss unbounded retries or missing `work()` batch/team bounds. Respects `defaultJobOptions` in the same file.
+
+### Remediation
+
+Bound queue retries, backoff, retention, and worker concurrency: for BullMQ set finite `attempts`, `backoff` (when `attempts > 1`), do not set both `removeOnComplete: false` and `removeOnFail: false`, and set `Worker` `concurrency`. For pg-boss bound `retryLimit`, configure `retryBackoff`/`retryDelay`, and pass `batchSize`/`teamSize`/`localConcurrency` to `work()`.
+
+### Bad
+
+```ts
+import { Queue, Worker } from "bullmq";
+const q = new Queue("emails");
+const w = new Worker("emails", async (job) => {});
+```
+
+### Good
+
+```ts
+import { Queue, Worker } from "bullmq";
+const q = new Queue("emails", {
+  defaultJobOptions: {
+    attempts: 3,
+    backoff: { type: "exponential", delay: 1000 },
+    removeOnComplete: true,
+    removeOnFail: 100,
+  },
+});
+const w = new Worker("emails", async (job) => {}, { concurrency: 5 });
+```
+
+<a id="test-001"></a>
+
+## TEST-001 — Disallow fixed sleeps in tests
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.TEST-001`, `ignore`
+- **Docs URL:** `docs/rules.md#test-001`
+
+Flags `new Promise((resolve) => setTimeout(resolve, ...))`, `timers/promises` `setTimeout(...)`, and Playwright `waitForTimeout(...)` inside test files. Exempts `vi.useFakeTimers()` and reject/abort timeout harnesses.
+
+### Remediation
+
+Replace fixed sleeps with deterministic awaits, fake timers (`vi.useFakeTimers()`), or Playwright web-first assertions.
+
+### Bad
+
+```ts
+import { setTimeout as sleep } from "node:timers/promises";
+
+it("waits for save", async () => {
+  await new Promise((r) => setTimeout(r, 200));
+  await sleep(100);
+  await page.waitForTimeout(500);
+});
+```
+
+### Good
+
+```ts
+it("waits deterministically", async () => {
+  await expect(page.getByText('Saved')).toBeVisible();
+});
+
+it("supports fake timers", () => {
+  vi.useFakeTimers();
+  const p = new Promise((r) => setTimeout(r, 500));
+  vi.advanceTimersByTime(500);
+  return p;
+});
+```
+
+<a id="test-002"></a>
+
+## TEST-002 — Disallow mocked databases in integration tests
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.TEST-002`, `ignore`
+- **Docs URL:** `docs/rules.md#test-002`
+
+Flags `vi.mock`/`jest.mock`/`mock.module` of ORM/DB packages or local DB modules, `spyOn` on DB/ORM clients, and `mockDeep<PrismaClient>()` inside integration test files.
+
+### Remediation
+
+Run integration tests against a real isolated database instance (e.g. Testcontainers or ephemeral test schema) instead of mocking ORM/DB clients or modules.
+
+### Bad
+
+```ts
+vi.mock("@prisma/client");
+vi.mock("../src/db");
+vi.spyOn(prisma.user, "findMany");
+const client = mockDeep<PrismaClient>();
+```
+
+### Good
+
+```ts
+const pool = new Pool({ connectionString: process.env.TEST_DATABASE_URL });
+const { rows } = await pool.query("SELECT 1 AS ok");
+expect(rows[0]?.ok).toBe(1);
+```
 
 <a id="ts-001"></a>
 
@@ -47,4 +784,160 @@ function getId(input: unknown): string {
 
 // @ts-expect-error -- Intentional type assertion test fixture for external contract
 const legacyValue: number = "1";
+```
+
+<a id="ux-001"></a>
+
+## UX-001 — Disallow runtime console, page, and HTTP errors
+
+- **Tier:** `ux`
+- **Default severity:** `error`
+- **Config keys:** `tiers.ux`, `rules.UX-001`, `ux.baseUrl`, `ux.routes`, `ux.viewports`, `ux.allowedErrorStatuses`
+- **Docs URL:** `docs/rules.md#ux-001`
+
+Flags `console.error` logs, uncaught `pageerror` exceptions, and HTTP `>= 400` responses (not listed in `ux.allowedErrorStatuses`) across configured routes and viewports.
+
+### Remediation
+
+Eliminate runtime console.error logs, uncaught pageerror exceptions, and HTTP >= 400 responses during route loads (or explicitly allow expected statuses via `ux.allowedErrorStatuses`).
+
+### Bad
+
+```ts
+// Route logs an error and fetches a missing asset (404):
+console.error('Failed to hydrate user profile');
+await fetch('/api/missing-endpoint'); // HTTP 404
+```
+
+### Good
+
+```ts
+// Handle errors cleanly and verify every loaded route returns 2xx/3xx:
+const res = await fetch('/api/profile');
+if (!res.ok) {
+  renderFallbackState();
+}
+```
+
+<a id="ux-002"></a>
+
+## UX-002 — Disallow horizontal layout overflow
+
+- **Tier:** `ux`
+- **Default severity:** `error`
+- **Config keys:** `tiers.ux`, `rules.UX-002`, `ux.baseUrl`, `ux.routes`, `ux.viewports`
+- **Docs URL:** `docs/rules.md#ux-002`
+
+Flags routes where `document.documentElement.scrollWidth` exceeds `window.innerWidth + 1` across any configured viewport.
+
+### Remediation
+
+Eliminate horizontal overflow across all configured viewports using responsive widths (`max-w-full`, `min-w-0` on flex/grid children, or `overflow-x-auto` on wide tables/code blocks) so `scrollWidth <= innerWidth + 1`.
+
+### Bad
+
+```html
+<!-- Fixed-width element wider than a 390px mobile viewport -->
+<div style="width: 640px">Wide content</div>
+```
+
+### Good
+
+```html
+<!-- Constrain width responsively and scroll wide inner content -->
+<div class="w-full max-w-full overflow-x-auto">Wide content</div>
+```
+
+<a id="ux-003"></a>
+
+## UX-003 — Enforce minimum mobile touch target size
+
+- **Tier:** `ux`
+- **Default severity:** `warn`
+- **Config keys:** `tiers.ux`, `rules.UX-003`, `ux.baseUrl`, `ux.routes`, `ux.viewports`, `ux.minTouchTargetPx`
+- **Docs URL:** `docs/rules.md#ux-003`
+
+Warns when visible interactive controls on mobile viewports (`width <= 768px`) are smaller than `ux.minTouchTargetPx` (default `44x44px`), exempting inline prose links.
+
+### Remediation
+
+Ensure visible interactive controls on mobile viewports (width <= 768px) have a rendered hit area of at least `ux.minTouchTargetPx` (default 44x44px). Inline prose links inside `<p>`, `<li>`, `<blockquote>`, or `<figcaption>` are exempt.
+
+### Bad
+
+```html
+<!-- 24x24px icon button is too small for reliable mobile touch -->
+<button class="h-6 w-6" aria-label="Close">×</button>
+```
+
+### Good
+
+```html
+<!-- Minimum 44x44px hit target on mobile viewports -->
+<button class="min-h-11 min-w-11 inline-flex items-center justify-center" aria-label="Close">×</button>
+```
+
+<a id="ux-004"></a>
+
+## UX-004 — Enforce CLS budget and explicit media dimensions
+
+- **Tier:** `ux`
+- **Default severity:** `error`
+- **Config keys:** `tiers.ux`, `rules.UX-004`, `ux.baseUrl`, `ux.routes`, `ux.viewports`, `ux.maxCls`
+- **Docs URL:** `docs/rules.md#ux-004`
+
+Flags routes whose Cumulative Layout Shift exceeds `ux.maxCls` (default `0.1`) and visible in-flow `<img>`/`<video>` elements lacking explicit `width`+`height` attributes, CSS `aspect-ratio`, or explicit non-auto CSS dimensions (exempting `position: absolute`/`fixed` fill media).
+
+### Remediation
+
+Keep Cumulative Layout Shift (CLS) at or below `ux.maxCls` (default 0.1) and give every visible in-flow `<img>` and `<video>` explicit `width`+`height` HTML attributes, a CSS `aspect-ratio`, or explicit non-auto CSS `width` and `height` (e.g. Tailwind `w-10 h-10`).
+
+### Bad
+
+```html
+<!-- Unsized image causes layout shift while loading -->
+<img src="/hero.webp" alt="Hero" />
+```
+
+### Good
+
+```html
+<!-- Explicit HTML dimensions, CSS aspect-ratio, or explicit CSS width/height -->
+<img src="/hero.webp" alt="Hero" width="1200" height="630" />
+<img src="/avatar.webp" alt="Avatar" class="w-10 h-10 rounded-full" />
+```
+
+<a id="ux-005"></a>
+
+## UX-005 — Enforce live HTTP security headers and API cache-control
+
+- **Tier:** `ux`
+- **Default severity:** `error`
+- **Config keys:** `tiers.ux`, `rules.UX-005`, `ux.baseUrl`, `ux.routes`, `ux.viewports`, `ux.apiPathPrefix`, `security.requireCsp`, `security.allowUnsafeInlineScript`, `security.requireHsts`
+- **Docs URL:** `docs/rules.md#ux-005`
+
+Verifies live document security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options` or CSP `frame-ancestors`, `Referrer-Policy`, HSTS on HTTPS or `security.requireHsts`, strict CSP with effective `script-src` checks) and ensures observed `ux.apiPathPrefix` `< 400` responses set `Cache-Control: no-store` without `public` (RFC 9111).
+
+### Remediation
+
+Send `X-Content-Type-Options: nosniff`, clickjacking protection (`X-Frame-Options` or CSP `frame-ancestors`), a safe `Referrer-Policy`, HSTS on HTTPS origins, a strict CSP (`default-src`, `object-src 'none'`, no `'unsafe-inline'`/`'unsafe-eval'` on effective `script-src`), and `Cache-Control: no-store` (without `public`) on API responses.
+
+### Bad
+
+```http
+HTTP/1.1 200 OK
+Content-Security-Policy: default-src 'self' 'unsafe-inline' 'unsafe-eval'
+# Missing X-Content-Type-Options, Referrer-Policy, and API Cache-Control: no-store
+```
+
+### Good
+
+```http
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+Referrer-Policy: strict-origin-when-cross-origin
+Strict-Transport-Security: max-age=31536000; includeSubDomains
+Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'
+# On /api/* responses:
+Cache-Control: no-store
 ```

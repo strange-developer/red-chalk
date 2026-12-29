@@ -53,15 +53,16 @@ export function generateRulesMarkdown(rules: readonly RuleMeta[]): string {
     lines.push("");
     lines.push(rule.remediation);
     lines.push("");
+    const exampleLang = rule.examples.lang ?? "ts";
     lines.push("### Bad");
     lines.push("");
-    lines.push("```ts");
+    lines.push(`\`\`\`${exampleLang}`);
     lines.push(rule.examples.bad);
     lines.push("```");
     lines.push("");
     lines.push("### Good");
     lines.push("");
-    lines.push("```ts");
+    lines.push(`\`\`\`${exampleLang}`);
     lines.push(rule.examples.good);
     lines.push("```");
   }

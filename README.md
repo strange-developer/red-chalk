@@ -5,7 +5,7 @@ Deterministic, agent-native verification CLI for TypeScript apps and web fronten
 ## Requirements
 
 - Node.js `>=26.0.0` (see `.nvmrc`)
-- `playwright` (optional peer dependency — required only when running `--tier ux` rules)
+- `playwright` (optional peer dependency — required only when running `ux` tier rules; `--tier all` skips `ux` when `ux.baseUrl` is unset)
 
 ## Quickstart
 
@@ -61,6 +61,7 @@ export default defineConfig({
   database: {
     dialect: "postgres",
     schemaPath: "prisma/schema.prisma",
+    tenantColumns: ["tenant_id"],
   },
   queues: {
     provider: "bullmq",
@@ -70,6 +71,17 @@ export default defineConfig({
     enabled: true,
     srcDir: "src",
   },
+  pwa: {
+    enabled: true,
+    manifestPath: "public/manifest.webmanifest",
+  },
+  security: {
+    requireCsp: true,
+    requireHsts: true,
+  },
+  finops: {
+    llmClients: ["openai", "@anthropic-ai/sdk"],
+  },
   ux: {
     baseUrl: "http://localhost:3000",
     headless: true,
@@ -77,6 +89,8 @@ export default defineConfig({
   localRulesDir: ".red-chalk/rules",
 });
 ```
+
+All config blocks (`database`, `queues`, `nestjs`, `pwa`, `security`, `finops`, `ux`) are optional and strictly validated against unknown keys.
 
 ## Output Formats
 
@@ -93,6 +107,37 @@ Example `agent` output:
    Fix: Replace `as any` with `unknown` and narrow with a type guard.
    Docs: docs/rules.md#ts-001
 ```
+
+## Local Metrics & `stats`
+
+Run metrics logging is **100% opt-in**, local-only (zero network calls), and records only the project basename, timings, counts, and rule codes (never file paths or violation messages).
+
+Resolution precedence: `--stats-file <path>` > `RED_CHALK_STATS_FILE` > `config.statsFile`.
+
+```bash
+# Append metrics for a single run
+npx red-chalk check --stats-file ~/.red-chalk/stats.jsonl
+
+# Or enable across projects via environment variable
+export RED_CHALK_STATS_FILE=~/.red-chalk/stats.jsonl
+npx red-chalk check
+
+# Summarize recorded runs (agent | human | json)
+npx red-chalk stats
+npx red-chalk stats --format human --project my-app --since 7
+npx red-chalk stats --stats-file ~/.red-chalk/stats.jsonl --format json
+```
+
+Repository config also supports an optional `statsFile` field, which is strictly confined to the repository root:
+
+```ts
+export default defineConfig({
+  statsFile: ".red-chalk/stats.jsonl",
+});
+```
+
+- When `--stats-file` or `RED_CHALK_STATS_FILE` is set without `--config`, `red-chalk stats` skips loading `red-chalk.config.ts`.
+- Append I/O failures emit `[WARN]` on `stderr` only, preserving `check` `stdout` purity and exit code.
 
 ## Documentation
 
