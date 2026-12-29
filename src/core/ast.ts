@@ -353,7 +353,10 @@ function indexImports(program: Program): {
   const requireSources = new Set<string>();
 
   for (const stmt of program.body) {
-    const node = stmt as unknown as AstNode;
+    if (!isAstNode(stmt)) {
+      continue;
+    }
+    const node = stmt;
     if (node.type === "ImportDeclaration") {
       const source = getStringLiteralValue(node["source"]);
       if (source === undefined) {

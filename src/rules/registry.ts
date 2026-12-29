@@ -6,6 +6,7 @@ import {
 import { nestBootstrapInvariantsRule } from "./arch/nest-bootstrap-invariants.ts";
 import { pgFkAndRedundantIndexesRule } from "./arch/pg-fk-and-redundant-indexes.ts";
 import { pgRlsCoverageRule } from "./arch/pg-rls-coverage.ts";
+import { pgRlsPredicateSafetyRule } from "./arch/pg-rls-predicate-safety.ts";
 import { pgSecurityDefinerRule } from "./arch/pg-security-definer.ts";
 import { pwaManifestAndIconsRule } from "./arch/pwa-manifest-and-icons.ts";
 import { perfLlmMaxTokensRule } from "./static/perf-llm-max-tokens.ts";
@@ -39,6 +40,7 @@ export const RULE_REGISTRY: readonly Rule[] = [
   pgSecurityDefinerRule,
   pgFkAndRedundantIndexesRule,
   pgRlsCoverageRule,
+  pgRlsPredicateSafetyRule,
   pgFinancialAndSkipLockedRule,
   pwaManifestAndIconsRule,
   pwaSwSafetyRule,

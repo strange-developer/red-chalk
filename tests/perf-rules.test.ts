@@ -337,4 +337,85 @@ describe("PERF-003 (perf-unguarded-polling)", () => {
     });
     expect(goodViolations).toEqual([]);
   });
+
+  it("ignores bare setInterval calls when shadowed by React useState, parameters, locals, or imports", async () => {
+    const cwd = createTempRepo({
+      "src/react-state.tsx": [
+        'import { useState } from "react";',
+        "export function RefreshPicker() {",
+        "  const [interval, setInterval] = useState(5000);",
+        "  return <button onClick={() => setInterval(1000)}>{interval}</button>;",
+        "}",
+      ].join("\n"),
+      "src/param-shadow.tsx": [
+        "export function withSetter(setInterval: (v: number) => void) {",
+        "  setInterval(10);",
+        "  return null;",
+        "}",
+        "export function withDestructured({ setInterval }: { setInterval: (v: number) => void }) {",
+        "  setInterval(20);",
+        "  return null;",
+        "}",
+        "export function withDefault(setInterval = (_v: number) => {}) {",
+        "  setInterval(30);",
+        "  return null;",
+        "}",
+      ].join("\n"),
+      "src/local-fn-and-import.tsx": [
+        'import { setInterval } from "./custom-timer";',
+        "export function ImportedCaller() {",
+        "  setInterval(() => {}, 1000);",
+        "  return null;",
+        "}",
+        "export function LocalFnCaller() {",
+        "  function setInterval(ms: number) { return ms; }",
+        "  setInterval(250);",
+        "  return null;",
+        "}",
+        "export function CatchCaller() {",
+        "  try { throw new Error('x'); } catch (setInterval) {",
+        "    if (typeof setInterval === 'function') { setInterval(); }",
+        "  }",
+        "  return null;",
+        "}",
+      ].join("\n"),
+    });
+
+    const violations = await runRule(perfUnguardedPollingRule, cwd);
+    expect(violations).toEqual([]);
+  });
+
+  it("still flags window.setInterval, globalThis.setInterval, and non-shadowed global setInterval", async () => {
+    const cwd = createTempRepo({
+      "src/window-shadowed.tsx": [
+        'import { useEffect, useState } from "react";',
+        "export function MixedPolling() {",
+        "  const [interval, setInterval] = useState(5000);",
+        "  useEffect(() => {",
+        "    window.setInterval(() => { console.log(interval); }, 1000);",
+        "    globalThis.setInterval(() => { console.log(interval); }, 2000);",
+        "  }, [interval]);",
+        "  return <button onClick={() => setInterval(1000)}>Fast</button>;",
+        "}",
+      ].join("\n"),
+      "src/not-shadowed.tsx": [
+        "export function BlockScopedShadow({ setInterval: updateMs }: { setInterval: (ms: number) => void }) {",
+        "  if (false) {",
+        "    const setInterval = (ms: number) => updateMs(ms);",
+        "    setInterval(100);",
+        "  }",
+        "  setInterval(() => updateMs(500), 1000);",
+        "  return null;",
+        "}",
+      ].join("\n"),
+    });
+
+    const violations = await runRule(perfUnguardedPollingRule, cwd);
+    const windowV = violations.filter((v) => v.file === "src/window-shadowed.tsx");
+    expect(windowV.map((v) => v.line)).toEqual([5, 5, 6, 6]);
+
+    const notShadowedV = violations.filter((v) => v.file === "src/not-shadowed.tsx");
+    expect(notShadowedV.map((v) => v.line)).toEqual([6, 6]);
+  });
 });
+

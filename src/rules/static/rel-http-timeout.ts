@@ -49,7 +49,16 @@ const KY_METHODS = new Set([
 ]);
 
 export const REL_001_REMEDIATION =
-  "Pass an explicit timeout/abort signal (e.g. `signal: AbortSignal.timeout(5000)` for `fetch`/`undici`, or a finite positive `timeout` for `axios`/`got`). Do not set `timeout: false` or `timeout: 0`.";
+  "Pass an explicit timeout/abort signal (e.g. `signal: AbortSignal.timeout(5000)` for `fetch`/`fetchImpl`/`undici`, a finite positive `timeout` for `axios`/`got`, `requestHandler: new NodeHttpHandler({ requestTimeout: 5000, connectionTimeout: 3000 })` for `S3Client`, or `connectionTimeout` + `socketTimeout` for `nodemailer.createTransport`). Do not set `timeout: false` or `timeout: 0`.";
+
+const S3_HANDLER_PACKAGES = [
+  "@smithy/node-http-handler",
+  "@aws-sdk/node-http-handler",
+  "@smithy/fetch-http-handler",
+  "@aws-sdk/fetch-http-handler",
+] as const;
+
+const S3_HANDLER_CLASS_NAMES = new Set(["NodeHttpHandler", "FetchHttpHandler"]);
 
 function isUndefinedLike(node: AstNode | undefined): boolean {
   if (node === undefined) {
@@ -155,6 +164,61 @@ function collectRequestVariables(parsed: ParsedFile): ReadonlySet<string> {
   return names;
 }
 
+function collectLocalVarInitializers(parsed: ParsedFile): ReadonlyMap<string, AstNode | null> {
+  const decls = new Map<string, AstNode | null>();
+  walkAst(parsed.program, {
+    enter(node) {
+      if (node.type === "VariableDeclarator") {
+        const id = node["id"];
+        if (!isAstNode(id) || id.type !== "Identifier" || typeof id["name"] !== "string") {
+          return;
+        }
+        const name = id["name"];
+        const init = unwrapExpression(node["init"]);
+        if (decls.has(name)) {
+          // Ambiguous (re-declared in another scope); do not resolve.
+          decls.set(name, null);
+          return;
+        }
+        if (init !== undefined && (init.type === "ObjectExpression" || init.type === "NewExpression")) {
+          decls.set(name, init);
+        } else {
+          decls.set(name, null);
+        }
+      }
+    },
+  });
+  return decls;
+}
+
+function resolveLocalNode(
+  node: unknown,
+  localVars: ReadonlyMap<string, AstNode | null>,
+): AstNode | undefined {
+  const expr = unwrapExpression(node);
+  if (expr === undefined) {
+    return undefined;
+  }
+  if (expr.type === "Identifier" && typeof expr["name"] === "string") {
+    const resolved = localVars.get(expr["name"]);
+    if (resolved !== undefined && resolved !== null) {
+      return resolved;
+    }
+  }
+  return expr;
+}
+
+function resolveLocalObject(
+  node: unknown,
+  localVars: ReadonlyMap<string, AstNode | null>,
+): AstNode | undefined {
+  const resolved = resolveLocalNode(node, localVars);
+  if (resolved !== undefined && resolved.type === "ObjectExpression") {
+    return resolved;
+  }
+  return undefined;
+}
+
 function isRequestPassthrough(
   argNode: AstNode | undefined,
   requestVars: ReadonlySet<string>,
@@ -222,6 +286,7 @@ function scanFile(
 
   const violations: Violation[] = [];
   const requestVars = collectRequestVariables(parsed);
+  const localVars = collectLocalVarInitializers(parsed);
 
   const hasAxios = hasRuntimeImport(parsed, ["axios"]);
   const axiosNames = hasAxios ? getImportedLocalNames(parsed, ["axios"]) : new Set<string>();
@@ -244,6 +309,34 @@ function scanFile(
   const hasKy = hasRuntimeImport(parsed, ["ky"]);
   const kyNames = hasKy ? getImportedLocalNames(parsed, ["ky"]) : new Set<string>();
 
+  const hasS3 = hasRuntimeImport(parsed, ["@aws-sdk/client-s3"]);
+  const s3ClientNames = hasS3
+    ? getImportedLocalNames(parsed, ["@aws-sdk/client-s3"], "S3Client")
+    : new Set<string>();
+  const s3Namespaces = hasS3
+    ? new Set([
+        ...getImportedLocalNames(parsed, ["@aws-sdk/client-s3"], "*"),
+        ...getImportedLocalNames(parsed, ["@aws-sdk/client-s3"], "default"),
+      ])
+    : new Set<string>();
+  const s3HandlerImportedNames = hasS3
+    ? new Set([
+        ...getImportedLocalNames(parsed, S3_HANDLER_PACKAGES, "NodeHttpHandler"),
+        ...getImportedLocalNames(parsed, S3_HANDLER_PACKAGES, "FetchHttpHandler"),
+      ])
+    : new Set<string>();
+
+  const hasNodemailer = hasRuntimeImport(parsed, ["nodemailer"]);
+  const nodemailerObjs = hasNodemailer
+    ? new Set([
+        ...getImportedLocalNames(parsed, ["nodemailer"], "default"),
+        ...getImportedLocalNames(parsed, ["nodemailer"], "*"),
+      ])
+    : new Set<string>();
+  const nodemailerCreateTransport = hasNodemailer
+    ? getImportedLocalNames(parsed, ["nodemailer"], "createTransport")
+    : new Set<string>();
+
   const report = (node: AstNode, message: string, fix: string): void => {
     const offset = typeof node.start === "number" ? node.start : 0;
     violations.push({
@@ -257,9 +350,39 @@ function scanFile(
     });
   };
 
+  const validateS3HandlerOptions = (handlerOpts: AstNode, reportNode: AstNode): void => {
+    if (hasSpreadElement(handlerOpts)) {
+      return;
+    }
+    const reqTimeoutProp = getObjectProperty(handlerOpts, "requestTimeout");
+    const connTimeoutProp = getObjectProperty(handlerOpts, "connectionTimeout");
+    const socketTimeoutProp = getObjectProperty(handlerOpts, "socketTimeout");
+    if (
+      reqTimeoutProp === undefined &&
+      connTimeoutProp === undefined &&
+      socketTimeoutProp === undefined
+    ) {
+      report(
+        reportNode,
+        "`new S3Client()` `requestHandler` is missing `requestTimeout`, `connectionTimeout`, or `socketTimeout`.",
+        "Configure a finite positive timeout on `requestHandler`, e.g. `new NodeHttpHandler({ requestTimeout: 5000, connectionTimeout: 3000 })`.",
+      );
+      return;
+    }
+    for (const prop of [reqTimeoutProp, connTimeoutProp, socketTimeoutProp]) {
+      if (prop !== undefined && isDisabledTimeoutValue(unwrapExpression(prop["value"]))) {
+        report(
+          prop,
+          "`new S3Client()` `requestHandler` disables or invalidates timeout.",
+          "Set `requestTimeout`/`connectionTimeout`/`socketTimeout` to a finite positive number of milliseconds.",
+        );
+      }
+    }
+  };
+
   walkAst(parsed.program, {
     enter(node) {
-      if (node.type !== "CallExpression") {
+      if (node.type !== "CallExpression" && node.type !== "NewExpression") {
         return;
       }
       const args = node["arguments"];
@@ -272,8 +395,90 @@ function scanFile(
       }
       const callee = chain.join(".");
 
-      // 1. fetch(...)
-      if (FETCH_CALLEES.has(callee)) {
+      // AWS SDK v3 S3Client: new S3Client(...)
+      if (node.type === "NewExpression") {
+        if (!hasS3) {
+          return;
+        }
+        const root = chain[0] ?? "";
+        const member = chain[1];
+        const isS3Client =
+          (chain.length === 1 && s3ClientNames.has(root)) ||
+          (chain.length === 2 && s3Namespaces.has(root) && member === "S3Client");
+        if (!isS3Client) {
+          return;
+        }
+        if (args.length === 0) {
+          report(
+            node,
+            "`new S3Client()` is missing `requestHandler` timeout configuration.",
+            "Pass `requestHandler: new NodeHttpHandler({ requestTimeout: 5000, connectionTimeout: 3000 })` (or `{ requestTimeout: 5000 }`) to `new S3Client(...)`.",
+          );
+          return;
+        }
+        const opts = resolveLocalObject(args[0], localVars);
+        if (opts === undefined || hasSpreadElement(opts)) {
+          return;
+        }
+        const handlerProp = getObjectProperty(opts, "requestHandler");
+        if (handlerProp === undefined) {
+          report(
+            node,
+            "`new S3Client({...})` options literal is missing `requestHandler` timeout configuration.",
+            "Add `requestHandler: new NodeHttpHandler({ requestTimeout: 5000, connectionTimeout: 3000 })` (or `{ requestTimeout: 5000 }`) to `S3Client` options.",
+          );
+          return;
+        }
+        const rawHandlerVal = unwrapExpression(handlerProp["value"]);
+        if (isUndefinedLike(rawHandlerVal)) {
+          report(
+            handlerProp,
+            "`new S3Client()` sets `requestHandler` to a nullish/undefined value.",
+            "Provide a `requestHandler` with a finite positive `requestTimeout` (e.g. `new NodeHttpHandler({ requestTimeout: 5000 })`).",
+          );
+          return;
+        }
+        const handlerVal = resolveLocalNode(rawHandlerVal, localVars);
+        if (handlerVal === undefined) {
+          return;
+        }
+        if (handlerVal.type === "ObjectExpression") {
+          validateS3HandlerOptions(handlerVal, handlerProp);
+          return;
+        }
+        if (handlerVal.type === "NewExpression") {
+          const handlerChain = getMemberChain(handlerVal["callee"]);
+          const handlerLast =
+            handlerChain !== undefined && handlerChain.length > 0
+              ? handlerChain[handlerChain.length - 1]
+              : undefined;
+          const isKnownHandler =
+            handlerLast !== undefined &&
+            (S3_HANDLER_CLASS_NAMES.has(handlerLast) ||
+              (handlerChain?.length === 1 && s3HandlerImportedNames.has(handlerLast)));
+          if (!isKnownHandler) {
+            return;
+          }
+          const handlerArgs = handlerVal["arguments"];
+          if (!Array.isArray(handlerArgs) || handlerArgs.length === 0) {
+            report(
+              handlerProp,
+              `\`new S3Client()\` \`requestHandler\` (\`new ${handlerLast}()\`) is missing timeout configuration.`,
+              `Pass \`{ requestTimeout: 5000, connectionTimeout: 3000 }\` to \`new ${handlerLast}(...)\`.`,
+            );
+            return;
+          }
+          const handlerOpts = resolveLocalObject(handlerArgs[0], localVars);
+          if (handlerOpts !== undefined) {
+            validateS3HandlerOptions(handlerOpts, handlerProp);
+          }
+        }
+        return;
+      }
+
+      // 1. fetch(...) and DI-injected fetchImpl(...) / *.fetchImpl(...)
+      const lastSegment = chain[chain.length - 1];
+      if (FETCH_CALLEES.has(callee) || lastSegment === "fetchImpl") {
         if (args.length === 1) {
           const arg0 = unwrapExpression(args[0]);
           if (isRequestPassthrough(arg0, requestVars)) {
@@ -282,7 +487,7 @@ function scanFile(
           report(
             node,
             `Outbound \`${callee}()\` call is missing an abort signal or timeout.`,
-            "Pass `{ signal: AbortSignal.timeout(5000) }` as the second argument to `fetch()`.",
+            `Pass \`{ signal: AbortSignal.timeout(5000) }\` as the second argument to \`${callee}()\`.`,
           );
           return;
         }
@@ -299,7 +504,7 @@ function scanFile(
             report(
               node,
               `Outbound \`${callee}()\` options literal is missing \`signal\`.`,
-              "Add `signal: AbortSignal.timeout(5000)` to the `fetch()` options object.",
+              `Add \`signal: AbortSignal.timeout(5000)\` to the \`${callee}()\` options object.`,
             );
             return;
           }
@@ -557,6 +762,65 @@ function scanFile(
               }
             }
           }
+          return;
+        }
+      }
+
+      // 6. nodemailer.createTransport(...) / createTransport(...)
+      if (hasNodemailer) {
+        const root = chain[0] ?? "";
+        const method = chain[1];
+        const isCreateTransport =
+          (chain.length === 1 && nodemailerCreateTransport.has(root)) ||
+          (chain.length === 2 && nodemailerObjs.has(root) && method === "createTransport");
+        if (isCreateTransport) {
+          if (args.length === 0) {
+            report(
+              node,
+              `Outbound \`${callee}()\` call is missing \`connectionTimeout\` and \`socketTimeout\`.`,
+              "Pass finite positive `connectionTimeout` and `socketTimeout` options (e.g. `{ connectionTimeout: 5000, socketTimeout: 10000 }`).",
+            );
+            return;
+          }
+          const opts = resolveLocalObject(args[0], localVars);
+          if (opts === undefined || hasSpreadElement(opts)) {
+            return;
+          }
+          const jsonTransportProp = getObjectProperty(opts, "jsonTransport");
+          const streamTransportProp = getObjectProperty(opts, "streamTransport");
+          if (
+            (jsonTransportProp !== undefined &&
+              getBooleanLiteralValue(jsonTransportProp["value"]) === true) ||
+            (streamTransportProp !== undefined &&
+              getBooleanLiteralValue(streamTransportProp["value"]) === true)
+          ) {
+            return;
+          }
+          const connTimeoutProp = getObjectProperty(opts, "connectionTimeout");
+          const socketTimeoutProp = getObjectProperty(opts, "socketTimeout");
+          const missing: string[] = [];
+          if (connTimeoutProp === undefined) {
+            missing.push("`connectionTimeout`");
+          }
+          if (socketTimeoutProp === undefined) {
+            missing.push("`socketTimeout`");
+          }
+          if (missing.length > 0) {
+            report(
+              node,
+              `Outbound \`${callee}()\` transport is missing ${missing.join(" and ")}.`,
+              "Set finite positive `connectionTimeout` and `socketTimeout` (e.g. `{ connectionTimeout: 5000, socketTimeout: 10000 }`).",
+            );
+          }
+          for (const prop of [connTimeoutProp, socketTimeoutProp]) {
+            if (prop !== undefined && isDisabledTimeoutValue(unwrapExpression(prop["value"]))) {
+              report(
+                prop,
+                `Outbound \`${callee}()\` disables or invalidates transport timeout.`,
+                "Set `connectionTimeout` and `socketTimeout` to finite positive numbers of milliseconds.",
+              );
+            }
+          }
         }
       }
     },
@@ -571,18 +835,24 @@ export const relHttpTimeoutRule: Rule = {
   defaultSeverity: "error",
   title: "Require explicit timeouts on outbound HTTP requests",
   description:
-    "Flags outbound HTTP calls (`fetch`, `axios`, `undici.request`, `got`) missing explicit `timeout`/`signal` or setting disabled timeouts (`0`/`false`), and `ky` calls explicitly setting `timeout: false` or `timeout: 0`. Skips test files, declaration files, `Request` passthroughs, and Service Worker files.",
+    "Flags outbound HTTP/network calls (`fetch`, DI-injected `fetchImpl`/`*.fetchImpl`, `axios`, `undici.request`, `got`, `@aws-sdk/client-s3` `new S3Client`, and `nodemailer.createTransport`) missing explicit `timeout`/`signal`/`requestHandler`/`connectionTimeout`/`socketTimeout` or setting disabled timeouts (`0`/`false`/`Infinity`/`null`/`undefined`), and `ky` calls explicitly setting `timeout: false` or `timeout: 0`. Skips test files, declaration files, `Request` passthroughs, Service Worker files, and `nodemailer` `{ jsonTransport: true }` / `{ streamTransport: true }`.",
   remediation: REL_001_REMEDIATION,
   configKeys: ["tiers.static", "rules.REL-001", "ignore"],
   examples: {
     bad: [
       'const res = await fetch("https://api.example.com/users");',
+      'await this.fetchImpl("https://api.example.com/users");',
       'await axios.get("https://api.example.com/users", { timeout: 0 });',
+      'const s3 = new S3Client({ region: "us-east-1" });',
+      'const mailer = nodemailer.createTransport({ host: "smtp.example.com", port: 587 });',
       'await ky.get("https://api.example.com/users", { timeout: false });',
     ].join("\n"),
     good: [
       'const res = await fetch("https://api.example.com/users", { signal: AbortSignal.timeout(5000) });',
+      'await this.fetchImpl("https://api.example.com/users", { signal: AbortSignal.timeout(5000) });',
       'await axios.get("https://api.example.com/users", { timeout: 5000 });',
+      'const s3 = new S3Client({ region: "us-east-1", requestHandler: new NodeHttpHandler({ requestTimeout: 5000, connectionTimeout: 3000 }) });',
+      'const mailer = nodemailer.createTransport({ host: "smtp.example.com", port: 587, connectionTimeout: 5000, socketTimeout: 10000 });',
       'await ky.get("https://api.example.com/users");',
     ].join("\n"),
   },

@@ -77,6 +77,14 @@ export interface PgPolicyState {
   readonly name: string;
   readonly file: string;
   readonly line: number;
+  readonly usingTokens?: readonly SqlToken[];
+  readonly usingRaw?: string;
+  readonly usingFile?: string;
+  readonly usingLine?: number;
+  readonly withCheckTokens?: readonly SqlToken[];
+  readonly withCheckRaw?: string;
+  readonly withCheckFile?: string;
+  readonly withCheckLine?: number;
 }
 
 export interface PgTableState {
@@ -1182,6 +1190,1061 @@ export function parseSearchPathEntries(searchPath: string): readonly string[] {
     });
 }
 
+function formatTokensAsSql(tokens: readonly SqlToken[]): string {
+  let out = "";
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (tok === undefined) {
+      continue;
+    }
+    const prev = tokens[i - 1];
+    if (prev !== undefined && tok.start > prev.end) {
+      out += " ";
+    }
+    out += tok.raw;
+  }
+  return out;
+}
+
+interface ParsedPolicyClauses {
+  readonly usingTokens?: readonly SqlToken[];
+  readonly usingRaw?: string;
+  readonly usingLine?: number;
+  readonly withCheckTokens?: readonly SqlToken[];
+  readonly withCheckRaw?: string;
+  readonly withCheckLine?: number;
+}
+
+function parsePolicyClauses(
+  tokens: readonly SqlToken[],
+  startIndex: number,
+): ParsedPolicyClauses {
+  let usingTokens: readonly SqlToken[] | undefined;
+  let usingRaw: string | undefined;
+  let usingLine: number | undefined;
+  let withCheckTokens: readonly SqlToken[] | undefined;
+  let withCheckRaw: string | undefined;
+  let withCheckLine: number | undefined;
+
+  let j = startIndex;
+  while (j < tokens.length) {
+    const tok = tokens[j];
+    if (tok === undefined) {
+      break;
+    }
+    if (
+      isKw(tok, "as") &&
+      (isKw(tokens[j + 1], "permissive") || isKw(tokens[j + 1], "restrictive"))
+    ) {
+      j += 2;
+      continue;
+    }
+    if (
+      isKw(tok, "for") &&
+      (isKw(tokens[j + 1], "all") ||
+        isKw(tokens[j + 1], "select") ||
+        isKw(tokens[j + 1], "insert") ||
+        isKw(tokens[j + 1], "update") ||
+        isKw(tokens[j + 1], "delete"))
+    ) {
+      j += 2;
+      continue;
+    }
+    if (isKw(tok, "to")) {
+      j += 1;
+      while (
+        j < tokens.length &&
+        !isKw(tokens[j], "using") &&
+        !(isKw(tokens[j], "with") && isKw(tokens[j + 1], "check"))
+      ) {
+        j += 1;
+      }
+      continue;
+    }
+    if (isKw(tok, "using") && isSym(tokens[j + 1], "(")) {
+      const close = findMatchingParen(tokens, j + 1);
+      if (close !== -1) {
+        const inner = tokens.slice(j + 2, close);
+        usingTokens = inner;
+        usingRaw = formatTokensAsSql(inner);
+        usingLine = inner[0]?.line ?? tok.line;
+        j = close + 1;
+        continue;
+      }
+    }
+    if (
+      isKw(tok, "with") &&
+      isKw(tokens[j + 1], "check") &&
+      isSym(tokens[j + 2], "(")
+    ) {
+      const close = findMatchingParen(tokens, j + 2);
+      if (close !== -1) {
+        const inner = tokens.slice(j + 3, close);
+        withCheckTokens = inner;
+        withCheckRaw = formatTokensAsSql(inner);
+        withCheckLine = inner[0]?.line ?? tok.line;
+        j = close + 1;
+        continue;
+      }
+    }
+    j += 1;
+  }
+
+  return {
+    ...(usingTokens !== undefined ? { usingTokens } : {}),
+    ...(usingRaw !== undefined ? { usingRaw } : {}),
+    ...(usingLine !== undefined ? { usingLine } : {}),
+    ...(withCheckTokens !== undefined ? { withCheckTokens } : {}),
+    ...(withCheckRaw !== undefined ? { withCheckRaw } : {}),
+    ...(withCheckLine !== undefined ? { withCheckLine } : {}),
+  };
+}
+
+interface DoLoopRow {
+  readonly value: string;
+  readonly fields: Readonly<Record<string, string>>;
+}
+
+interface DoLoopFrame {
+  readonly varName?: string;
+  readonly rows?: readonly DoLoopRow[];
+}
+
+function findMatchingBracket(
+  tokens: readonly SqlToken[],
+  openIndex: number,
+): number {
+  let depth = 0;
+  for (let i = openIndex; i < tokens.length; i += 1) {
+    if (isSym(tokens[i], "[")) {
+      depth += 1;
+    } else if (isSym(tokens[i], "]")) {
+      depth -= 1;
+      if (depth === 0) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
+function findTopLevelKeyword(
+  tokens: readonly SqlToken[],
+  keyword: string,
+  startIndex = 0,
+): number {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let caseDepth = 0;
+  for (let i = startIndex; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (tok === undefined) {
+      continue;
+    }
+    if (isSym(tok, "(")) {
+      parenDepth += 1;
+      continue;
+    }
+    if (isSym(tok, ")")) {
+      parenDepth = Math.max(0, parenDepth - 1);
+      continue;
+    }
+    if (isSym(tok, "[")) {
+      bracketDepth += 1;
+      continue;
+    }
+    if (isSym(tok, "]")) {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      continue;
+    }
+    if (parenDepth === 0 && bracketDepth === 0) {
+      if (keyword !== "case" && isKw(tok, "case")) {
+        caseDepth += 1;
+        continue;
+      }
+      if (caseDepth > 0 && isKw(tok, "end")) {
+        caseDepth -= 1;
+        continue;
+      }
+      if (caseDepth === 0 && isKw(tok, keyword)) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
+function splitTopLevelBySymbol(
+  tokens: readonly SqlToken[],
+  symbol: string,
+): readonly (readonly SqlToken[])[] {
+  const parts: SqlToken[][] = [];
+  let current: SqlToken[] = [];
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  for (const tok of tokens) {
+    if (isSym(tok, "(")) {
+      parenDepth += 1;
+      current.push(tok);
+    } else if (isSym(tok, ")")) {
+      parenDepth = Math.max(0, parenDepth - 1);
+      current.push(tok);
+    } else if (isSym(tok, "[")) {
+      bracketDepth += 1;
+      current.push(tok);
+    } else if (isSym(tok, "]")) {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      current.push(tok);
+    } else if (parenDepth === 0 && bracketDepth === 0 && isSym(tok, symbol)) {
+      parts.push(current);
+      current = [];
+    } else {
+      current.push(tok);
+    }
+  }
+  if (current.length > 0) {
+    parts.push(current);
+  }
+  return parts;
+}
+
+function stripOuterParens(tokens: readonly SqlToken[]): readonly SqlToken[] {
+  let current = tokens;
+  while (
+    current.length >= 2 &&
+    isSym(current[0], "(") &&
+    findMatchingParen(current, 0) === current.length - 1
+  ) {
+    current = current.slice(1, -1);
+  }
+  return current;
+}
+
+function parseSqlStringArrayExpr(
+  rawTokens: readonly SqlToken[],
+  arrayVars: ReadonlyMap<string, readonly string[]>,
+): readonly string[] | undefined {
+  const tokens = stripOuterParens(rawTokens);
+  if (tokens.length === 0) {
+    return undefined;
+  }
+
+  // ARRAY['a', 'b', ...]
+  if (isKw(tokens[0], "array") && isSym(tokens[1], "[")) {
+    const close = findMatchingBracket(tokens, 1);
+    if (close !== -1) {
+      const items: string[] = [];
+      for (const part of splitTopLevelCommas(tokens.slice(2, close))) {
+        const first = part[0];
+        if (first !== undefined && (first.kind === "string" || first.kind === "dollar_string")) {
+          items.push(first.value);
+        }
+      }
+      return items;
+    }
+  }
+
+  // string_to_array('a,b', ',')
+  if (isKw(tokens[0], "string_to_array") && isSym(tokens[1], "(")) {
+    const close = findMatchingParen(tokens, 1);
+    if (close !== -1) {
+      const args = splitTopLevelCommas(tokens.slice(2, close));
+      const strTok = args[0]?.[0];
+      const sepTok = args[1]?.[0];
+      if (
+        strTok !== undefined &&
+        strTok.kind === "string" &&
+        sepTok !== undefined &&
+        sepTok.kind === "string" &&
+        sepTok.value.length > 0
+      ) {
+        return strTok.value
+          .split(sepTok.value)
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0);
+      }
+    }
+  }
+
+  // '{a,b,c}'[::text[]]
+  const first = tokens[0];
+  if (first !== undefined && first.kind === "string") {
+    const trimmed = first.value.trim();
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      const inner = trimmed.slice(1, -1).trim();
+      if (inner.length === 0) {
+        return [];
+      }
+      return inner
+        .split(",")
+        .map((part) => {
+          const item = part.trim();
+          if (item.startsWith('"') && item.endsWith('"') && item.length >= 2) {
+            return item.slice(1, -1).replaceAll('""', '"');
+          }
+          return item;
+        })
+        .filter((s) => s.length > 0);
+    }
+  }
+
+  // Variable reference: tables[::text[]]
+  const ident = tokenIdentifierValue(first);
+  if (ident !== undefined) {
+    return arrayVars.get(ident);
+  }
+
+  return undefined;
+}
+
+function parseValuesTuples(
+  tokens: readonly SqlToken[],
+  startIndex: number,
+): { readonly tuples: readonly (readonly string[])[]; readonly nextIndex: number } {
+  const tuples: string[][] = [];
+  let i = startIndex;
+  while (i < tokens.length && isSym(tokens[i], "(")) {
+    const close = findMatchingParen(tokens, i);
+    if (close === -1) {
+      break;
+    }
+    const vals: string[] = [];
+    for (const part of splitTopLevelCommas(tokens.slice(i + 1, close))) {
+      const tok = part[0];
+      if (tok !== undefined && (tok.kind === "string" || tok.kind === "dollar_string")) {
+        vals.push(tok.value);
+      } else if (tok !== undefined) {
+        vals.push(tok.value);
+      }
+    }
+    if (vals.length > 0) {
+      tuples.push(vals);
+    }
+    i = close + 1;
+    if (isSym(tokens[i], ",")) {
+      i += 1;
+    } else {
+      break;
+    }
+  }
+  return { tuples, nextIndex: i };
+}
+
+function resolveForQueryRows(
+  rawQueryTokens: readonly SqlToken[],
+  arrayVars: ReadonlyMap<string, readonly string[]>,
+  state: PostgresReplayState,
+): readonly DoLoopRow[] | undefined {
+  const queryTokens = stripOuterParens(rawQueryTokens);
+  if (queryTokens.length === 0) {
+    return undefined;
+  }
+
+  // 1. SELECT unnest(ARRAY[...]) [AS alias]
+  for (let i = 0; i < queryTokens.length; i += 1) {
+    if (isKw(queryTokens[i], "unnest") && isSym(queryTokens[i + 1], "(")) {
+      const close = findMatchingParen(queryTokens, i + 1);
+      if (close !== -1) {
+        const items = parseSqlStringArrayExpr(
+          queryTokens.slice(i + 2, close),
+          arrayVars,
+        );
+        if (items !== undefined) {
+          let alias: string | undefined;
+          if (isKw(queryTokens[close + 1], "as")) {
+            alias = tokenIdentifierValue(queryTokens[close + 2]);
+          } else {
+            const candidate = tokenIdentifierValue(queryTokens[close + 1]);
+            if (
+              candidate !== undefined &&
+              candidate !== "from" &&
+              candidate !== "where" &&
+              candidate !== "order"
+            ) {
+              alias = candidate;
+            }
+          }
+          return items.map((item) => ({
+            value: item,
+            fields: {
+              unnest: item,
+              ...(alias !== undefined ? { [alias]: item } : {}),
+            },
+          }));
+        }
+      }
+    }
+  }
+
+  // 2. VALUES ('t1'), ('t2') or SELECT ... FROM (VALUES (...)) AS v(c1, c2)
+  for (let i = 0; i < queryTokens.length; i += 1) {
+    if (isKw(queryTokens[i], "values")) {
+      const { tuples, nextIndex } = parseValuesTuples(queryTokens, i + 1);
+      if (tuples.length === 0) {
+        continue;
+      }
+      // Look for optional alias column list after closing paren: ) [AS] v(col1, col2)
+      let aliasCols: readonly string[] = [];
+      let scanIdx = nextIndex;
+      if (isSym(queryTokens[scanIdx], ")")) {
+        scanIdx += 1;
+      }
+      if (isKw(queryTokens[scanIdx], "as")) {
+        scanIdx += 1;
+      }
+      if (tokenIdentifierValue(queryTokens[scanIdx]) !== undefined) {
+        scanIdx += 1;
+        if (isSym(queryTokens[scanIdx], "(")) {
+          const closeCols = findMatchingParen(queryTokens, scanIdx);
+          if (closeCols !== -1) {
+            aliasCols = parseColumnNameList(queryTokens.slice(scanIdx + 1, closeCols));
+          }
+        }
+      }
+      const tableColNames = new Set([
+        "table_name",
+        "tablename",
+        "tbl",
+        "table",
+        "relname",
+        "name",
+      ]);
+      return tuples.map((vals) => {
+        const fields: Record<string, string> = {};
+        for (let idx = 0; idx < vals.length; idx += 1) {
+          const val = vals[idx];
+          if (val === undefined) {
+            continue;
+          }
+          fields[`column${idx + 1}`] = val;
+          const colName = aliasCols[idx];
+          if (colName !== undefined) {
+            fields[colName] = val;
+          }
+        }
+        let primary = vals[vals.length - 1] ?? "";
+        for (let idx = 0; idx < aliasCols.length; idx += 1) {
+          const colName = aliasCols[idx];
+          if (colName !== undefined && tableColNames.has(colName)) {
+            primary = vals[idx] ?? primary;
+            break;
+          }
+        }
+        return { value: primary, fields };
+      });
+    }
+  }
+
+  // 3. Catalog queries (pg_tables, information_schema.tables/columns, pg_class)
+  const referencesCatalog = queryTokens.some(
+    (tok, idx) =>
+      isKw(tok, "pg_tables") ||
+      isKw(tok, "pg_class") ||
+      (isKw(tok, "information_schema") &&
+        isSym(queryTokens[idx + 1], ".") &&
+        (isKw(queryTokens[idx + 2], "tables") ||
+          isKw(queryTokens[idx + 2], "columns"))),
+  );
+
+  if (referencesCatalog) {
+    let schemaFilter: string | undefined;
+    let explicitTables: readonly string[] | undefined;
+    const excludedTables = new Set<string>();
+    const requiredColumns = new Set<string>();
+
+    const tableFieldNames = new Set(["tablename", "table_name", "relname"]);
+    const schemaFieldNames = new Set(["schemaname", "table_schema", "nspname"]);
+
+    for (let i = 0; i < queryTokens.length; i += 1) {
+      const ident = tokenIdentifierValue(queryTokens[i]);
+      if (ident === undefined) {
+        continue;
+      }
+      // Handle optional table alias prefix like t.tablename
+      const isField =
+        tableFieldNames.has(ident) ||
+        schemaFieldNames.has(ident) ||
+        ident === "column_name";
+      if (!isField) {
+        continue;
+      }
+      if (schemaFieldNames.has(ident) && isSym(queryTokens[i + 1], "=")) {
+        const rhs = queryTokens[i + 2];
+        if (rhs !== undefined && rhs.kind === "string") {
+          schemaFilter = normalizeSqlIdentifier(rhs.value);
+        }
+      } else if (ident === "column_name") {
+        if (isSym(queryTokens[i + 1], "=")) {
+          const rhs = queryTokens[i + 2];
+          if (rhs !== undefined && rhs.kind === "string") {
+            requiredColumns.add(normalizeSqlIdentifier(rhs.value));
+          }
+        } else if (isKw(queryTokens[i + 1], "in") && isSym(queryTokens[i + 2], "(")) {
+          const close = findMatchingParen(queryTokens, i + 2);
+          if (close !== -1) {
+            for (const part of splitTopLevelCommas(queryTokens.slice(i + 3, close))) {
+              const tok = part[0];
+              if (tok !== undefined && tok.kind === "string") {
+                requiredColumns.add(normalizeSqlIdentifier(tok.value));
+              }
+            }
+          }
+        }
+      } else if (tableFieldNames.has(ident)) {
+        if (isKw(queryTokens[i + 1], "not") && isKw(queryTokens[i + 2], "in") && isSym(queryTokens[i + 3], "(")) {
+          const close = findMatchingParen(queryTokens, i + 3);
+          if (close !== -1) {
+            for (const part of splitTopLevelCommas(queryTokens.slice(i + 4, close))) {
+              const tok = part[0];
+              if (tok !== undefined && tok.kind === "string") {
+                excludedTables.add(normalizeSqlIdentifier(tok.value));
+              }
+            }
+          }
+        } else if (isKw(queryTokens[i + 1], "in") && isSym(queryTokens[i + 2], "(")) {
+          const close = findMatchingParen(queryTokens, i + 2);
+          if (close !== -1) {
+            const names: string[] = [];
+            for (const part of splitTopLevelCommas(queryTokens.slice(i + 3, close))) {
+              const tok = part[0];
+              if (tok !== undefined && tok.kind === "string") {
+                names.push(tok.value);
+              }
+            }
+            if (names.length > 0) {
+              explicitTables = names;
+            }
+          }
+        } else if (
+          isSym(queryTokens[i + 1], "=") &&
+          isKw(queryTokens[i + 2], "any") &&
+          isSym(queryTokens[i + 3], "(")
+        ) {
+          const close = findMatchingParen(queryTokens, i + 3);
+          if (close !== -1) {
+            const items = parseSqlStringArrayExpr(
+              queryTokens.slice(i + 4, close),
+              arrayVars,
+            );
+            if (items !== undefined) {
+              explicitTables = items;
+            }
+          }
+        } else if (
+          (isSym(queryTokens[i + 1], "<>") || isSym(queryTokens[i + 1], "!=")) &&
+          queryTokens[i + 2]?.kind === "string"
+        ) {
+          excludedTables.add(normalizeSqlIdentifier(queryTokens[i + 2]?.value ?? ""));
+        }
+      }
+    }
+
+    if (explicitTables !== undefined) {
+      const schema = schemaFilter ?? "public";
+      return explicitTables
+        .filter((name) => !excludedTables.has(normalizeSqlIdentifier(name)))
+        .map((name) => ({
+          value: name,
+          fields: {
+            tablename: name,
+            table_name: name,
+            relname: name,
+            schemaname: schema,
+            table_schema: schema,
+            nspname: schema,
+          },
+        }));
+    }
+
+    const matched: DoLoopRow[] = [];
+    for (const table of state.tables.values()) {
+      if (table.isTemp) {
+        continue;
+      }
+      if (schemaFilter !== undefined && table.schema !== schemaFilter) {
+        continue;
+      }
+      if (excludedTables.has(table.name)) {
+        continue;
+      }
+      if (requiredColumns.size > 0) {
+        let hasCol = false;
+        for (const col of requiredColumns) {
+          if (table.columns.has(col)) {
+            hasCol = true;
+            break;
+          }
+        }
+        if (!hasCol) {
+          continue;
+        }
+      }
+      matched.push({
+        value: table.name,
+        fields: {
+          tablename: table.name,
+          table_name: table.name,
+          relname: table.name,
+          schemaname: table.schema,
+          table_schema: table.schema,
+          nspname: table.schema,
+        },
+      });
+    }
+    return matched;
+  }
+
+  return undefined;
+}
+
+function formatPgIdent(ident: string): string {
+  if (/^[a-z_][a-z0-9_]*$/.test(ident)) {
+    return ident;
+  }
+  return `"${ident.replaceAll('"', '""')}"`;
+}
+
+function applyPgFormat(
+  template: string,
+  args: readonly (string | undefined)[],
+): string {
+  let nextArg = 0;
+  return template.replace(
+    /%(?:%|(?:(\d+)\$)?-?(?:\d+)?([sIL]))/g,
+    (match, posStr: string | undefined, spec: string | undefined) => {
+      if (match === "%%") {
+        return "%";
+      }
+      if (spec === undefined) {
+        return match;
+      }
+      const idx = posStr !== undefined ? Number(posStr) - 1 : nextArg++;
+      const val = args[idx];
+      if (val === undefined) {
+        return match;
+      }
+      if (spec === "I") {
+        return formatPgIdent(val);
+      }
+      if (spec === "L") {
+        return `'${val.replaceAll("'", "''")}'`;
+      }
+      return val;
+    },
+  );
+}
+
+function stripTrailingTypeCast(tokens: readonly SqlToken[]): readonly SqlToken[] {
+  let end = tokens.length;
+  while (end >= 3) {
+    let castIdx = -1;
+    let depth = 0;
+    for (let i = 0; i < end; i += 1) {
+      if (isSym(tokens[i], "(")) {
+        depth += 1;
+      } else if (isSym(tokens[i], ")")) {
+        depth = Math.max(0, depth - 1);
+      } else if (depth === 0 && isSym(tokens[i], "::")) {
+        castIdx = i;
+      }
+    }
+    if (castIdx > 0) {
+      end = castIdx;
+    } else {
+      break;
+    }
+  }
+  return tokens.slice(0, end);
+}
+
+function evaluatePlpgsqlStringAtom(
+  rawTokens: readonly SqlToken[],
+  env: ReadonlyMap<string, DoLoopRow>,
+): string | undefined {
+  const tokens = stripTrailingTypeCast(stripOuterParens(rawTokens));
+  if (tokens.length === 0) {
+    return undefined;
+  }
+
+  // String or dollar-string literal
+  if (
+    tokens.length === 1 &&
+    tokens[0] !== undefined &&
+    (tokens[0].kind === "string" || tokens[0].kind === "dollar_string")
+  ) {
+    return tokens[0].value;
+  }
+
+  // format(...) or pg_catalog.format(...)
+  let formatOpenIdx = -1;
+  if (isKw(tokens[0], "format") && isSym(tokens[1], "(")) {
+    formatOpenIdx = 1;
+  } else if (
+    isKw(tokens[0], "pg_catalog") &&
+    isSym(tokens[1], ".") &&
+    isKw(tokens[2], "format") &&
+    isSym(tokens[3], "(")
+  ) {
+    formatOpenIdx = 3;
+  }
+  if (formatOpenIdx !== -1) {
+    const close = findMatchingParen(tokens, formatOpenIdx);
+    if (close !== -1) {
+      const argSlices = splitTopLevelCommas(tokens.slice(formatOpenIdx + 1, close));
+      const templateArg = argSlices[0];
+      if (templateArg === undefined) {
+        return undefined;
+      }
+      const template = evaluatePlpgsqlStringExpr(templateArg, env);
+      if (template === undefined) {
+        return undefined;
+      }
+      const evaluatedArgs = argSlices
+        .slice(1)
+        .map((slice) => evaluatePlpgsqlStringExpr(slice, env));
+      return applyPgFormat(template, evaluatedArgs);
+    }
+  }
+
+  // quote_ident(...) / quote_literal(...)
+  if (
+    (isKw(tokens[0], "quote_ident") || isKw(tokens[0], "quote_literal")) &&
+    isSym(tokens[1], "(")
+  ) {
+    const close = findMatchingParen(tokens, 1);
+    if (close !== -1) {
+      const inner = evaluatePlpgsqlStringExpr(tokens.slice(2, close), env);
+      if (inner === undefined) {
+        return undefined;
+      }
+      return isKw(tokens[0], "quote_ident")
+        ? formatPgIdent(inner)
+        : `'${inner.replaceAll("'", "''")}'`;
+    }
+  }
+
+  // Loop variable: varName or varName.fieldName
+  const firstIdent = tokenIdentifierValue(tokens[0]);
+  if (firstIdent !== undefined) {
+    const binding = env.get(firstIdent);
+    if (binding !== undefined) {
+      if (tokens.length === 1) {
+        return binding.value;
+      }
+      if (tokens.length === 3 && isSym(tokens[1], ".")) {
+        const field = tokenIdentifierValue(tokens[2]);
+        if (field !== undefined) {
+          return binding.fields[field] ?? binding.value;
+        }
+      }
+    }
+  }
+
+  return undefined;
+}
+
+function evaluatePlpgsqlStringExpr(
+  rawTokens: readonly SqlToken[],
+  env: ReadonlyMap<string, DoLoopRow>,
+): string | undefined {
+  const tokens = stripOuterParens(rawTokens);
+  if (tokens.length === 0) {
+    return undefined;
+  }
+  const parts = splitTopLevelBySymbol(tokens, "||");
+  if (parts.length === 1) {
+    return evaluatePlpgsqlStringAtom(parts[0] ?? [], env);
+  }
+  let combined = "";
+  for (const part of parts) {
+    const evaluated = evaluatePlpgsqlStringAtom(part, env);
+    if (evaluated === undefined) {
+      return undefined;
+    }
+    combined += evaluated;
+  }
+  return combined;
+}
+
+function expandLoopCombinations(
+  loopStack: readonly DoLoopFrame[],
+): readonly ReadonlyMap<string, DoLoopRow>[] {
+  let envs: Map<string, DoLoopRow>[] = [new Map()];
+  for (const frame of loopStack) {
+    if (frame.varName === undefined || frame.rows === undefined) {
+      continue;
+    }
+    if (frame.rows.length === 0) {
+      return [];
+    }
+    const nextEnvs: Map<string, DoLoopRow>[] = [];
+    for (const env of envs) {
+      for (const row of frame.rows) {
+        const copy = new Map(env);
+        copy.set(frame.varName, row);
+        nextEnvs.push(copy);
+        if (nextEnvs.length >= 2000) {
+          return nextEnvs;
+        }
+      }
+    }
+    envs = nextEnvs;
+  }
+  return envs;
+}
+
+function findExecuteTemplateLine(
+  exprTokens: readonly SqlToken[],
+  fallbackLine: number,
+): number {
+  let formatOpenIdx = -1;
+  if (isKw(exprTokens[0], "format") && isSym(exprTokens[1], "(")) {
+    formatOpenIdx = 1;
+  } else if (
+    isKw(exprTokens[0], "pg_catalog") &&
+    isSym(exprTokens[1], ".") &&
+    isKw(exprTokens[2], "format") &&
+    isSym(exprTokens[3], "(")
+  ) {
+    formatOpenIdx = 3;
+  }
+  if (formatOpenIdx !== -1) {
+    const firstArg = exprTokens[formatOpenIdx + 1];
+    if (
+      firstArg !== undefined &&
+      (firstArg.kind === "string" || firstArg.kind === "dollar_string")
+    ) {
+      return firstArg.line;
+    }
+  }
+  return exprTokens[0]?.line ?? fallbackLine;
+}
+
+function applyDoBlockToState(
+  stmt: SqlStatement,
+  file: string,
+  state: PostgresReplayState,
+  defaultRevokedSchemas: Set<string>,
+  autoIndexCounter: { value: number },
+): void {
+  for (const tok of stmt.tokens) {
+    if (tok.kind !== "dollar_string" && tok.kind !== "string") {
+      continue;
+    }
+    const innerStatements = splitSqlStatements(tok.value, tok.line);
+    const arrayVars = new Map<string, readonly string[]>();
+    const loopStack: DoLoopFrame[] = [];
+
+    for (const innerStmt of innerStatements) {
+      let rem = innerStmt.tokens;
+      if (rem.length === 0) {
+        continue;
+      }
+
+      // END LOOP;
+      if (isKw(rem[0], "end") && isKw(rem[1], "loop")) {
+        loopStack.pop();
+        continue;
+      }
+
+      // DECLARE / variable array assignment: [DECLARE] name [type] := ARRAY[...]
+      const declTokens = isKw(rem[0], "declare") || isKw(rem[0], "begin") ? rem.slice(1) : rem;
+      const declHead = declTokens[0];
+      const canBeVarDecl =
+        declHead !== undefined &&
+        (declHead.kind === "word" || declHead.kind === "quoted_ident") &&
+        !DO_BLOCK_DDL_START_KEYWORDS.has(declHead.value) &&
+        declHead.value !== "if" &&
+        declHead.value !== "elsif" &&
+        declHead.value !== "for" &&
+        declHead.value !== "foreach" &&
+        declHead.value !== "while" &&
+        declHead.value !== "execute" &&
+        declHead.value !== "select";
+      const assignIdx = canBeVarDecl
+        ? declTokens.findIndex(
+            (t) => isSym(t, ":=") || isKw(t, "default") || isSym(t, "="),
+          )
+        : -1;
+      if (assignIdx > 0) {
+        const varName = tokenIdentifierValue(declTokens[0]);
+        const rhsArray = parseSqlStringArrayExpr(
+          declTokens.slice(assignIdx + 1),
+          arrayVars,
+        );
+        if (varName !== undefined && rhsArray !== undefined) {
+          arrayVars.set(varName, rhsArray);
+          continue;
+        }
+      }
+
+      // Strip PL/pgSQL control headers and open any FOREACH / FOR loops
+      let progressed = true;
+      while (progressed && rem.length > 0) {
+        progressed = false;
+
+        // Optional <<label>>
+        if (
+          isSym(rem[0], "<") &&
+          isSym(rem[1], "<") &&
+          tokenIdentifierValue(rem[2]) !== undefined &&
+          isSym(rem[3], ">") &&
+          isSym(rem[4], ">")
+        ) {
+          rem = rem.slice(5);
+          progressed = true;
+          continue;
+        }
+
+        if (
+          isKw(rem[0], "begin") ||
+          isKw(rem[0], "else") ||
+          isKw(rem[0], "declare") ||
+          isKw(rem[0], "exception")
+        ) {
+          rem = rem.slice(1);
+          progressed = true;
+          continue;
+        }
+
+        if (isKw(rem[0], "if") || isKw(rem[0], "elsif") || isKw(rem[0], "when")) {
+          const thenIdx = findTopLevelKeyword(rem, "then", 1);
+          if (thenIdx !== -1) {
+            rem = rem.slice(thenIdx + 1);
+            progressed = true;
+            continue;
+          }
+        }
+
+        if (isKw(rem[0], "foreach")) {
+          const loopIdx = findTopLevelKeyword(rem, "loop", 1);
+          if (loopIdx !== -1) {
+            const varName = tokenIdentifierValue(rem[1]);
+            const inIdx = findTopLevelKeyword(rem, "in", 2);
+            let rows: readonly DoLoopRow[] | undefined;
+            if (
+              varName !== undefined &&
+              inIdx !== -1 &&
+              inIdx < loopIdx &&
+              isKw(rem[inIdx + 1], "array")
+            ) {
+              const items = parseSqlStringArrayExpr(
+                rem.slice(inIdx + 2, loopIdx),
+                arrayVars,
+              );
+              if (items !== undefined) {
+                rows = items.map((value) => ({ value, fields: {} }));
+              }
+            }
+            loopStack.push({
+              ...(varName !== undefined ? { varName } : {}),
+              ...(rows !== undefined ? { rows } : {}),
+            });
+            rem = rem.slice(loopIdx + 1);
+            progressed = true;
+            continue;
+          }
+        }
+
+        if (isKw(rem[0], "for")) {
+          const loopIdx = findTopLevelKeyword(rem, "loop", 1);
+          if (loopIdx !== -1) {
+            const varName = tokenIdentifierValue(rem[1]);
+            const inIdx = findTopLevelKeyword(rem, "in", 2);
+            let rows: readonly DoLoopRow[] | undefined;
+            if (varName !== undefined && inIdx !== -1 && inIdx < loopIdx) {
+              rows = resolveForQueryRows(
+                rem.slice(inIdx + 1, loopIdx),
+                arrayVars,
+                state,
+              );
+            }
+            loopStack.push({
+              ...(varName !== undefined ? { varName } : {}),
+              ...(rows !== undefined ? { rows } : {}),
+            });
+            rem = rem.slice(loopIdx + 1);
+            progressed = true;
+            continue;
+          }
+        }
+
+        if (isKw(rem[0], "while") || isKw(rem[0], "loop")) {
+          const loopIdx = isKw(rem[0], "loop")
+            ? 0
+            : findTopLevelKeyword(rem, "loop", 1);
+          if (loopIdx !== -1) {
+            loopStack.push({});
+            rem = rem.slice(loopIdx + 1);
+            progressed = true;
+            continue;
+          }
+        }
+      }
+
+      if (rem.length === 0) {
+        continue;
+      }
+
+      // Dynamic SQL: EXECUTE <expr> [INTO ...] [USING ...]
+      if (isKw(rem[0], "execute")) {
+        let exprEnd = rem.length;
+        const intoIdx = findTopLevelKeyword(rem, "into", 1);
+        const usingIdx = findTopLevelKeyword(rem, "using", 1);
+        if (intoIdx !== -1 && intoIdx < exprEnd) {
+          exprEnd = intoIdx;
+        }
+        if (usingIdx !== -1 && usingIdx < exprEnd) {
+          exprEnd = usingIdx;
+        }
+        const exprTokens = rem.slice(1, exprEnd);
+        const baseLine = findExecuteTemplateLine(exprTokens, rem[0]?.line ?? stmt.line);
+
+        for (const env of expandLoopCombinations(loopStack)) {
+          const expandedSql = evaluatePlpgsqlStringExpr(exprTokens, env);
+          if (expandedSql === undefined || expandedSql.trim().length === 0) {
+            continue;
+          }
+          for (const dynamicStmt of splitSqlStatements(expandedSql, baseLine)) {
+            applyStatementToState(
+              dynamicStmt,
+              file,
+              state,
+              defaultRevokedSchemas,
+              autoIndexCounter,
+            );
+          }
+        }
+        continue;
+      }
+
+      // Static DDL inside DO block
+      const head = rem[0];
+      const tail = rem[rem.length - 1];
+      if (
+        head !== undefined &&
+        tail !== undefined &&
+        head.kind === "word" &&
+        DO_BLOCK_DDL_START_KEYWORDS.has(head.value)
+      ) {
+        applyStatementToState(
+          {
+            ...innerStmt,
+            tokens: rem,
+            line: head.line,
+            endLine: tail.line,
+            comments: [...stmt.comments, ...innerStmt.comments],
+          },
+          file,
+          state,
+          defaultRevokedSchemas,
+          autoIndexCounter,
+        );
+      }
+    }
+  }
+}
+
 function applyStatementToState(
   stmt: SqlStatement,
   file: string,
@@ -1194,17 +2257,15 @@ function applyStatementToState(
     return;
   }
 
-  // Replay statements inside DO $$ ... $$ blocks (e.g. idempotent RLS/policy/DDL blocks).
+  // Replay statements inside DO $$ ... $$ blocks (including dynamic EXECUTE format() loops).
   if (isKw(tokens[0], "do")) {
-    for (const innerStmt of extractDoBlockStatements(stmt)) {
-      applyStatementToState(
-        innerStmt,
-        file,
-        state,
-        defaultRevokedSchemas,
-        autoIndexCounter,
-      );
-    }
+    applyDoBlockToState(
+      stmt,
+      file,
+      state,
+      defaultRevokedSchemas,
+      autoIndexCounter,
+    );
     return;
   }
 
@@ -1368,10 +2429,27 @@ function applyStatementToState(
       }
       const table = state.tables.get(tableName.qualified);
       if (table !== undefined) {
+        const clauses = parsePolicyClauses(tokens, tableName.nextIndex);
         table.policies.set(policyName, {
           name: policyName,
           file,
           line: stmt.line,
+          ...(clauses.usingTokens !== undefined
+            ? {
+                usingTokens: clauses.usingTokens,
+                ...(clauses.usingRaw !== undefined ? { usingRaw: clauses.usingRaw } : {}),
+                usingFile: file,
+                usingLine: clauses.usingLine ?? stmt.line,
+              }
+            : {}),
+          ...(clauses.withCheckTokens !== undefined
+            ? {
+                withCheckTokens: clauses.withCheckTokens,
+                ...(clauses.withCheckRaw !== undefined ? { withCheckRaw: clauses.withCheckRaw } : {}),
+                withCheckFile: file,
+                withCheckLine: clauses.withCheckLine ?? stmt.line,
+              }
+            : {}),
         });
       }
       return;
@@ -1618,6 +2696,63 @@ function applyStatementToState(
             }
           }
         }
+      }
+      return;
+    }
+
+    // ALTER POLICY name ON table [RENAME TO new_name | [TO ...] [USING (...)] [WITH CHECK (...)]]
+    if (isKw(tokens[1], "policy")) {
+      const policyName = tokenIdentifierValue(tokens[2]);
+      if (policyName === undefined || !isKw(tokens[3], "on")) {
+        return;
+      }
+      const tableName = parseQualifiedName(tokens, 4);
+      if (tableName === undefined) {
+        return;
+      }
+      const table = state.tables.get(tableName.qualified);
+      if (table === undefined) {
+        return;
+      }
+      const existing = table.policies.get(policyName);
+      if (existing === undefined) {
+        return;
+      }
+      const nextIdx = tableName.nextIndex;
+      if (isKw(tokens[nextIdx], "rename") && isKw(tokens[nextIdx + 1], "to")) {
+        const newName = tokenIdentifierValue(tokens[nextIdx + 2]);
+        if (newName !== undefined) {
+          table.policies.delete(policyName);
+          table.policies.set(newName, {
+            ...existing,
+            name: newName,
+          });
+        }
+        return;
+      }
+      const clauses = parsePolicyClauses(tokens, nextIdx);
+      if (clauses.usingTokens !== undefined || clauses.withCheckTokens !== undefined) {
+        table.policies.set(policyName, {
+          ...existing,
+          file,
+          line: stmt.line,
+          ...(clauses.usingTokens !== undefined
+            ? {
+                usingTokens: clauses.usingTokens,
+                ...(clauses.usingRaw !== undefined ? { usingRaw: clauses.usingRaw } : {}),
+                usingFile: file,
+                usingLine: clauses.usingLine ?? stmt.line,
+              }
+            : {}),
+          ...(clauses.withCheckTokens !== undefined
+            ? {
+                withCheckTokens: clauses.withCheckTokens,
+                ...(clauses.withCheckRaw !== undefined ? { withCheckRaw: clauses.withCheckRaw } : {}),
+                withCheckFile: file,
+                withCheckLine: clauses.withCheckLine ?? stmt.line,
+              }
+            : {}),
+        });
       }
       return;
     }

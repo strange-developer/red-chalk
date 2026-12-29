@@ -488,6 +488,8 @@ function validateDatabase(raw: unknown, configPath: string): DatabaseConfig {
       "tenantColumns",
       "rlsExemptTables",
       "financialColumnPattern",
+      "financialColumnIgnore",
+      "rlsForcePolicy",
     ]),
     "database",
     configPath,
@@ -530,6 +532,27 @@ function validateDatabase(raw: unknown, configPath: string): DatabaseConfig {
       `database.financialColumnPattern in ${configPath}`,
     );
   }
+  const financialColumnIgnore = readOptionalStringArray(
+    raw,
+    "financialColumnIgnore",
+    "database",
+    configPath,
+  );
+  const rlsForcePolicy = readOptionalString(
+    raw,
+    "rlsForcePolicy",
+    "database",
+    configPath,
+  );
+  if (
+    rlsForcePolicy !== undefined &&
+    rlsForcePolicy !== "no-force" &&
+    rlsForcePolicy !== "force"
+  ) {
+    throw new RedChalkError(
+      `Invalid value for database.rlsForcePolicy in ${configPath}: expected "no-force" or "force".`,
+    );
+  }
 
   return {
     ...(schemaPath !== undefined ? { schemaPath } : {}),
@@ -540,6 +563,10 @@ function validateDatabase(raw: unknown, configPath: string): DatabaseConfig {
     ...(tenantColumns !== undefined ? { tenantColumns } : {}),
     ...(rlsExemptTables !== undefined ? { rlsExemptTables } : {}),
     ...(financialColumnPattern !== undefined ? { financialColumnPattern } : {}),
+    ...(financialColumnIgnore !== undefined ? { financialColumnIgnore } : {}),
+    ...(rlsForcePolicy === "no-force" || rlsForcePolicy === "force"
+      ? { rlsForcePolicy }
+      : {}),
   };
 }
 
@@ -602,6 +629,11 @@ function validateNestjs(raw: unknown, configPath: string): NestjsConfig {
       "modulesDir",
       "mainFile",
       "requireGlobalAuthGuard",
+      "customValidationDecorators",
+      "customValidationProviders",
+      "customAuthGuards",
+      "publicDecorators",
+      "publicControllers",
     ]),
     "nestjs",
     configPath,
@@ -617,6 +649,36 @@ function validateNestjs(raw: unknown, configPath: string): NestjsConfig {
     "nestjs",
     configPath,
   );
+  const customValidationDecorators = readOptionalStringArray(
+    raw,
+    "customValidationDecorators",
+    "nestjs",
+    configPath,
+  );
+  const customValidationProviders = readOptionalStringArray(
+    raw,
+    "customValidationProviders",
+    "nestjs",
+    configPath,
+  );
+  const customAuthGuards = readOptionalStringArray(
+    raw,
+    "customAuthGuards",
+    "nestjs",
+    configPath,
+  );
+  const publicDecorators = readOptionalStringArray(
+    raw,
+    "publicDecorators",
+    "nestjs",
+    configPath,
+  );
+  const publicControllers = readOptionalStringArray(
+    raw,
+    "publicControllers",
+    "nestjs",
+    configPath,
+  );
 
   return {
     ...(enabled !== undefined ? { enabled } : {}),
@@ -624,6 +686,11 @@ function validateNestjs(raw: unknown, configPath: string): NestjsConfig {
     ...(modulesDir !== undefined ? { modulesDir } : {}),
     ...(mainFile !== undefined ? { mainFile } : {}),
     ...(requireGlobalAuthGuard !== undefined ? { requireGlobalAuthGuard } : {}),
+    ...(customValidationDecorators !== undefined ? { customValidationDecorators } : {}),
+    ...(customValidationProviders !== undefined ? { customValidationProviders } : {}),
+    ...(customAuthGuards !== undefined ? { customAuthGuards } : {}),
+    ...(publicDecorators !== undefined ? { publicDecorators } : {}),
+    ...(publicControllers !== undefined ? { publicControllers } : {}),
   };
 }
 

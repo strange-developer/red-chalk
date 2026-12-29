@@ -36,6 +36,8 @@ export interface Violation {
   readonly docsUrl: string;
 }
 
+export type RlsForcePolicy = "no-force" | "force";
+
 export interface DatabaseConfig {
   readonly schemaPath?: string;
   readonly migrationsDir?: string;
@@ -43,6 +45,8 @@ export interface DatabaseConfig {
   readonly tenantColumns?: readonly string[];
   readonly rlsExemptTables?: readonly string[];
   readonly financialColumnPattern?: string;
+  readonly financialColumnIgnore?: readonly string[];
+  readonly rlsForcePolicy?: RlsForcePolicy;
 }
 
 export interface QueuesConfig {
@@ -57,6 +61,11 @@ export interface NestjsConfig {
   readonly modulesDir?: string;
   readonly mainFile?: string;
   readonly requireGlobalAuthGuard?: boolean;
+  readonly customValidationDecorators?: readonly string[];
+  readonly customValidationProviders?: readonly string[];
+  readonly customAuthGuards?: readonly string[];
+  readonly publicDecorators?: readonly string[];
+  readonly publicControllers?: readonly string[];
 }
 
 export interface UxViewport {

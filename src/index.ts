@@ -24,6 +24,7 @@ export {
   type QueuesConfig,
   type RedChalkConfig,
   type ResolvedRedChalkConfig,
+  type RlsForcePolicy,
   type Rule,
   type RuleContext,
   type RuleExamples,

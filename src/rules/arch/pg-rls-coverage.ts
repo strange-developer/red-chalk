@@ -19,7 +19,7 @@ const PG_004_CODE = "PG-004";
 const PG_004_DOCS_URL = formatRuleDocsUrl(PG_004_CODE);
 
 export const PG_004_REMEDIATION =
-  "Enable Row Level Security (`ALTER TABLE <table_name> ENABLE ROW LEVEL SECURITY;`) and define at least one `CREATE POLICY` on every multi-tenant table (also add `FORCE ROW LEVEL SECURITY` if the application connects as the table owner). Exempt non-tenant tables explicitly via `database.rlsExemptTables`.";
+  "Enable Row Level Security (`ALTER TABLE <table_name> ENABLE ROW LEVEL SECURITY;`) and define at least one `CREATE POLICY` on every multi-tenant table. Configure `database.rlsForcePolicy` (`\"force\"` or `\"no-force\"`) to enforce `FORCE ROW LEVEL SECURITY` policy consistently, and exempt non-tenant tables explicitly via `database.rlsExemptTables`.";
 
 function isTableExempt(
   table: PgTableState,
@@ -54,7 +54,7 @@ export const pgRlsCoverageRule: Rule = {
   defaultSeverity: "error",
   title: "Require PostgreSQL Row Level Security and policies on tenant tables",
   description:
-    "Replays forward PostgreSQL migrations per migration root and flags live tables containing a configured tenant column (not in `database.rlsExemptTables`) that are missing `ENABLE ROW LEVEL SECURITY` or have zero active `CREATE POLICY` definitions.",
+    "Replays forward PostgreSQL migrations per migration root and flags live tables containing a configured tenant column (not in `database.rlsExemptTables`) that are missing `ENABLE ROW LEVEL SECURITY`, have zero active `CREATE POLICY` definitions, or violate `database.rlsForcePolicy` (`\"force\"` or `\"no-force\"`).",
   remediation: PG_004_REMEDIATION,
   configKeys: [
     "tiers.arch",
@@ -62,6 +62,7 @@ export const pgRlsCoverageRule: Rule = {
     "database.dialect",
     "database.tenantColumns",
     "database.rlsExemptTables",
+    "database.rlsForcePolicy",
     "rules.PG-004",
     "ignore",
   ],
@@ -84,7 +85,7 @@ export const pgRlsCoverageRule: Rule = {
       "ALTER TABLE invoices ENABLE ROW LEVEL SECURITY;",
       "",
       "CREATE POLICY invoices_tenant_isolation ON invoices",
-      "  USING (tenant_id = current_setting('app.tenant_id', true)::uuid);",
+      "  USING (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid));",
     ].join("\n"),
   },
   docsUrl: PG_004_DOCS_URL,
@@ -105,6 +106,7 @@ export const pgRlsCoverageRule: Rule = {
       configuredTenantColumns.map((col) => normalizeSqlIdentifier(col)),
     );
     const exemptTables = context.config.database.rlsExemptTables ?? [];
+    const rlsForcePolicy = context.config.database.rlsForcePolicy;
 
     const violations: Violation[] = [];
 
@@ -163,6 +165,28 @@ export const pgRlsCoverageRule: Rule = {
             line: table.line,
             message: `Multi-tenant table \`${table.qualified}\` (tenant column: \`${colList}\`) has no active RLS policy.`,
             fix: `Add at least one \`CREATE POLICY ... ON ${table.qualified} USING (...);\` isolating rows by \`${matchedTenantCols[0] ?? "tenant_id"}\`.`,
+            docsUrl: PG_004_DOCS_URL,
+          });
+        }
+
+        if (rlsForcePolicy === "no-force" && table.rlsForced) {
+          violations.push({
+            code: PG_004_CODE,
+            severity: context.severity,
+            file: table.file,
+            line: table.line,
+            message: `Multi-tenant table \`${table.qualified}\` (tenant column: \`${colList}\`) has \`FORCE ROW LEVEL SECURITY\` enabled, violating \`database.rlsForcePolicy: "no-force"\`.`,
+            fix: `Remove \`FORCE ROW LEVEL SECURITY\` or add \`ALTER TABLE ${table.qualified} NO FORCE ROW LEVEL SECURITY;\` (or set \`database.rlsForcePolicy\` to \`"force"\` if owner-role RLS enforcement is intended).`,
+            docsUrl: PG_004_DOCS_URL,
+          });
+        } else if (rlsForcePolicy === "force" && !table.rlsForced) {
+          violations.push({
+            code: PG_004_CODE,
+            severity: context.severity,
+            file: table.file,
+            line: table.line,
+            message: `Multi-tenant table \`${table.qualified}\` (tenant column: \`${colList}\`) does not have \`FORCE ROW LEVEL SECURITY\` enabled (\`database.rlsForcePolicy: "force"\`).`,
+            fix: `Add \`ALTER TABLE ${table.qualified} FORCE ROW LEVEL SECURITY;\` so RLS is also enforced for table-owner connections (or set \`database.rlsForcePolicy\` to \`"no-force"\` for non-owner app-role setups).`,
             docsUrl: PG_004_DOCS_URL,
           });
         }

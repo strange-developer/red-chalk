@@ -17,8 +17,9 @@ Run `pnpm docs:gen` after updating any rule definition in `src/rules/`. CI verif
 | [PG-003](#pg-003) | `arch` | `warn` | Index PostgreSQL foreign keys and remove redundant prefix indexes |
 | [PG-004](#pg-004) | `arch` | `error` | Require PostgreSQL Row Level Security and policies on tenant tables |
 | [PG-005](#pg-005) | `static` | `error` | Disallow float monetary columns and unsafe SKIP LOCKED cursors |
+| [PG-006](#pg-006) | `arch` | `error` | Require safe InitPlan and null-safe casts for current_setting() in RLS policies |
 | [PWA-001](#pwa-001) | `arch` | `error` | Validate PWA web app manifest, PNG icons, and HTML metadata parity |
-| [PWA-002](#pwa-002) | `static` | `error` | Enforce safe Service Worker lifecycle and caching guards |
+| [PWA-002](#pwa-002) | `static` | `error` | Enforce safe Service Worker lifecycle, registration, and caching guards |
 | [PWA-003](#pwa-003) | `ux` | `error` | Enforce live PWA cache headers, CSP compatibility, and Cache Storage hygiene |
 | [REL-001](#rel-001) | `static` | `error` | Require explicit timeouts on outbound HTTP requests |
 | [REL-002](#rel-002) | `static` | `error` | Require bounded DB and Redis connection pool settings |
@@ -39,14 +40,14 @@ Run `pnpm docs:gen` after updating any rule definition in `src/rules/`. CI verif
 
 - **Tier:** `arch`
 - **Default severity:** `error`
-- **Config keys:** `tiers.arch`, `nestjs.enabled`, `nestjs.srcDir`, `nestjs.modulesDir`, `nestjs.mainFile`, `nestjs.requireGlobalAuthGuard`, `rules.NEST-001`, `ignore`
+- **Config keys:** `tiers.arch`, `nestjs.enabled`, `nestjs.srcDir`, `nestjs.modulesDir`, `nestjs.mainFile`, `nestjs.requireGlobalAuthGuard`, `nestjs.customValidationDecorators`, `nestjs.customValidationProviders`, `nestjs.customAuthGuards`, `nestjs.publicDecorators`, `nestjs.publicControllers`, `rules.NEST-001`, `ignore`
 - **Docs URL:** `docs/rules.md#nest-001`
 
-Auto-enabled when `@nestjs/core` is found in any non-ignored `package.json` (or when `nestjs.enabled` is `true`). Scans non-test TypeScript files in each NestJS app's source directory to verify `enableShutdownHooks()`, global strict `ValidationPipe` (`whitelist: true` and `forbidNonWhitelisted: true`) or custom `APP_PIPE`, global exception filter, and global auth guard.
+Auto-enabled when `@nestjs/core` is found in any non-ignored `package.json` (or when `nestjs.enabled` is `true`). Scans non-test TypeScript files in each NestJS app's source directory to verify `enableShutdownHooks()`, global strict `ValidationPipe` (`whitelist: true` and `forbidNonWhitelisted: true`) or custom `APP_PIPE` / `nestjs.customValidationDecorators` / `nestjs.customValidationProviders`, global exception filter, and global auth guard (or per-controller `@UseGuards(...)` coverage when `nestjs.customAuthGuards` is configured, respecting `nestjs.publicDecorators` and `nestjs.publicControllers`).
 
 ### Remediation
 
-Ensure every NestJS application enables `app.enableShutdownHooks()`, registers a global strict `ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })` (or custom validation `APP_PIPE`), registers a global exception filter (`useGlobalFilters` or `APP_FILTER`), and registers a global auth guard (`useGlobalGuards` or `APP_GUARD`, unless `nestjs.requireGlobalAuthGuard: false`).
+Ensure every NestJS application enables `app.enableShutdownHooks()`, registers a global strict `ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })` (or custom validation `APP_PIPE`, `nestjs.customValidationDecorators`, or `nestjs.customValidationProviders`), registers a global exception filter (`useGlobalFilters` or `APP_FILTER`), and registers a global auth guard (`useGlobalGuards` or `APP_GUARD`, or per-controller `@UseGuards(...)` with `nestjs.customAuthGuards` plus `nestjs.publicDecorators`/`nestjs.publicControllers`, unless `nestjs.requireGlobalAuthGuard: false`).
 
 ### Bad
 
@@ -323,14 +324,14 @@ CREATE INDEX idx_orders_tenant_created ON orders (tenant_id, created_at);
 
 - **Tier:** `arch`
 - **Default severity:** `error`
-- **Config keys:** `tiers.arch`, `database.migrationsDir`, `database.dialect`, `database.tenantColumns`, `database.rlsExemptTables`, `rules.PG-004`, `ignore`
+- **Config keys:** `tiers.arch`, `database.migrationsDir`, `database.dialect`, `database.tenantColumns`, `database.rlsExemptTables`, `database.rlsForcePolicy`, `rules.PG-004`, `ignore`
 - **Docs URL:** `docs/rules.md#pg-004`
 
-Replays forward PostgreSQL migrations per migration root and flags live tables containing a configured tenant column (not in `database.rlsExemptTables`) that are missing `ENABLE ROW LEVEL SECURITY` or have zero active `CREATE POLICY` definitions.
+Replays forward PostgreSQL migrations per migration root and flags live tables containing a configured tenant column (not in `database.rlsExemptTables`) that are missing `ENABLE ROW LEVEL SECURITY`, have zero active `CREATE POLICY` definitions, or violate `database.rlsForcePolicy` (`"force"` or `"no-force"`).
 
 ### Remediation
 
-Enable Row Level Security (`ALTER TABLE <table_name> ENABLE ROW LEVEL SECURITY;`) and define at least one `CREATE POLICY` on every multi-tenant table (also add `FORCE ROW LEVEL SECURITY` if the application connects as the table owner). Exempt non-tenant tables explicitly via `database.rlsExemptTables`.
+Enable Row Level Security (`ALTER TABLE <table_name> ENABLE ROW LEVEL SECURITY;`) and define at least one `CREATE POLICY` on every multi-tenant table. Configure `database.rlsForcePolicy` (`"force"` or `"no-force"`) to enforce `FORCE ROW LEVEL SECURITY` policy consistently, and exempt non-tenant tables explicitly via `database.rlsExemptTables`.
 
 ### Bad
 
@@ -354,7 +355,7 @@ CREATE TABLE invoices (
 ALTER TABLE invoices ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY invoices_tenant_isolation ON invoices
-  USING (tenant_id = current_setting('app.tenant_id', true)::uuid);
+  USING (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid));
 ```
 
 <a id="pg-005"></a>
@@ -363,7 +364,7 @@ CREATE POLICY invoices_tenant_isolation ON invoices
 
 - **Tier:** `static`
 - **Default severity:** `error`
-- **Config keys:** `database.migrationsDir`, `database.dialect`, `database.financialColumnPattern`, `tiers.static`, `rules.PG-005`, `ignore`
+- **Config keys:** `database.migrationsDir`, `database.dialect`, `database.financialColumnPattern`, `database.financialColumnIgnore`, `tiers.static`, `rules.PG-005`, `ignore`
 - **Docs URL:** `docs/rules.md#pg-005`
 
 Flags (1) floating-point column types (`FLOAT`, `FLOAT4`, `FLOAT8`, `REAL`, `DOUBLE PRECISION`) on strictly monetary columns in forward PostgreSQL migrations, and (2) `FOR [NO KEY] UPDATE ... SKIP LOCKED` combined with monotonic `id`/`seq`/`cursor > $...` predicates in SQL migrations and non-test TS/JS SQL literals.
@@ -388,6 +389,36 @@ CREATE TABLE invoices (id bigint PRIMARY KEY, amount numeric(12, 2) NOT NULL, er
 SELECT id, payload FROM outbox WHERE status = 'pending' ORDER BY created_at LIMIT 10 FOR UPDATE SKIP LOCKED;
 ```
 
+<a id="pg-006"></a>
+
+## PG-006 — Require safe InitPlan and null-safe casts for current_setting() in RLS policies
+
+- **Tier:** `arch`
+- **Default severity:** `error`
+- **Config keys:** `tiers.arch`, `database.migrationsDir`, `database.dialect`, `rules.PG-006`, `ignore`
+- **Docs URL:** `docs/rules.md#pg-006`
+
+Replays forward PostgreSQL migrations per migration root and inspects active Row Level Security policy `USING` and `WITH CHECK` predicates (including `ALTER POLICY` updates and dynamic `DO $$ EXECUTE format(...)` loops), flagging `current_setting(...)` calls not wrapped in an InitPlan `(SELECT ...)` subquery and unguarded `::uuid` / `CAST(... AS uuid)` casts without `nullif(..., '')`.
+
+### Remediation
+
+Wrap `current_setting(...)` calls in RLS policy predicates inside a scalar subquery `(SELECT ...)` so PostgreSQL caches the value via an InitPlan instead of evaluating it per row, and guard `::uuid` / `CAST(... AS uuid)` casts with `nullif(current_setting(...), '')` (or an explicit regex/non-empty check) so empty or unset GUCs return `NULL` instead of throwing `22P02`.
+
+### Bad
+
+```sql
+CREATE POLICY invoices_tenant_isolation ON invoices
+  USING (tenant_id = current_setting('app.tenant_id', true)::uuid);
+```
+
+### Good
+
+```sql
+CREATE POLICY invoices_tenant_isolation ON invoices
+  USING (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid))
+  WITH CHECK (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid));
+```
+
 <a id="pwa-001"></a>
 
 ## PWA-001 — Validate PWA web app manifest, PNG icons, and HTML metadata parity
@@ -397,11 +428,11 @@ SELECT id, payload FROM outbox WHERE status = 'pending' ORDER BY created_at LIMI
 - **Config keys:** `tiers.arch`, `pwa.enabled`, `pwa.manifestPath`, `pwa.htmlFiles`, `pwa.publicDir`, `rules.PWA-001`, `ignore`
 - **Docs URL:** `docs/rules.md#pwa-001`
 
-Auto-enabled when a web app manifest is discovered (ignoring browser-extension `manifest_version` and build-output manifests) or when `pwa.enabled` is `true`. Validates manifest JSON, required fields, `192x192` and `512x512` icons, bans combined `any maskable` purpose, verifies 24-byte PNG `IHDR` dimensions against `sizes`, and checks HTML `<link rel="manifest">`, `theme-color`, and `apple-touch-icon` parity when HTML files are present.
+Auto-enabled when a JSON web app manifest or Next.js App Router `app/manifest.{ts,js}` module is discovered (ignoring browser-extension `manifest_version` and build-output manifests) or when `pwa.enabled` is `true`. Validates manifest JSON or statically extracted `app/manifest.{ts,js}` default exports, required fields, `192x192` and `512x512` icons, bans combined `any maskable` purpose, verifies 24-byte PNG `IHDR` dimensions against `sizes`, and checks HTML `<link rel="manifest">`, `theme-color`, and `apple-touch-icon` parity when HTML files are present.
 
 ### Remediation
 
-Provide a valid JSON Web App Manifest with `name`/`short_name`, `start_url`, a valid `display` mode (`standalone`, `fullscreen`, or `minimal-ui`), separate `192x192` and `512x512` icons whose PNG `IHDR` dimensions match `sizes` (never combining `any` and `maskable` in one icon `purpose`), and matching HTML `<link rel="manifest">`, `<meta name="theme-color">`, and `<link rel="apple-touch-icon">` tags.
+Provide a valid Web App Manifest (JSON `manifest.webmanifest`/`manifest.json` or Next.js App Router `app/manifest.{ts,js}`) with `name`/`short_name`, `start_url`, a valid `display` mode (`standalone`, `fullscreen`, or `minimal-ui`), separate `192x192` and `512x512` icons whose PNG `IHDR` dimensions match `sizes` (never combining `any` and `maskable` in one icon `purpose`), and matching HTML `<link rel="manifest">`, `<meta name="theme-color">`, and `<link rel="apple-touch-icon">` tags when HTML files are present.
 
 ### Bad
 
@@ -454,58 +485,39 @@ Provide a valid JSON Web App Manifest with `name`/`short_name`, `start_url`, a v
 
 <a id="pwa-002"></a>
 
-## PWA-002 — Enforce safe Service Worker lifecycle and caching guards
+## PWA-002 — Enforce safe Service Worker lifecycle, registration, and caching guards
 
 - **Tier:** `static`
 - **Default severity:** `error`
 - **Config keys:** `pwa.enabled`, `pwa.swPath`, `pwa.apiPathPrefix`, `ux.apiPathPrefix`, `tiers.static`, `rules.PWA-002`, `ignore`
 - **Docs URL:** `docs/rules.md#pwa-002`
 
-Auto-enabled when a Service Worker file is detected (or `pwa.enabled: true`). Bans blind `skipWaiting()` in `install`, requires `apiPathPrefix` exclusion and `Cache-Control` (`no-store`/`private`), `Authorization`, and `Set-Cookie` guards before `cache.put`/`cache.add` in `fetch`, and requires `caches.delete(...)` in `activate` when caches are opened.
+Auto-enabled when a Service Worker, Serwist/Workbox setup, `<SerwistProvider>`, or `navigator.serviceWorker.register(...)` call is detected (or `pwa.enabled: true`). Bans blind `skipWaiting()` in `install` and `skipWaiting: true` in Serwist/Workbox, requires `apiPathPrefix` exclusion and `Cache-Control` (`no-store`/`private`), `Authorization`, and `Set-Cookie` guards before `cache.put`/`cache.add` in `fetch`, requires `caches.delete(...)` in `activate` when caches are opened, requires `<SerwistProvider reloadOnOnline={false}>`, and requires `{ updateViaCache: "none" }` on `navigator.serviceWorker.register(...)`.
 
 ### Remediation
 
-Do not call `skipWaiting()` unconditionally inside the `install` event handler; trigger `self.skipWaiting()` from a `message` event listener after user confirmation so active tabs do not break on mismatched chunks. Before calling `cache.put`/`cache.add` inside the `fetch` handler, exclude `apiPathPrefix` requests and guard against responses with `Cache-Control: no-store`/`private`, `Authorization` request headers, and `Set-Cookie` response headers. Add an `activate` event listener that prunes obsolete cache versions with `caches.delete(...)` whenever the Service Worker opens caches.
+Do not call `skipWaiting()` unconditionally inside the `install` event handler or set `skipWaiting: true` in Serwist/Workbox; trigger `self.skipWaiting()` from a `message` event listener after user confirmation so active tabs do not break on mismatched chunks. Before calling `cache.put`/`cache.add` inside the `fetch` handler, exclude `apiPathPrefix` requests and guard against responses with `Cache-Control: no-store`/`private`, `Authorization` request headers, and `Set-Cookie` response headers. Add an `activate` event listener that prunes obsolete cache versions with `caches.delete(...)` whenever the Service Worker opens caches. Pass `reloadOnOnline={false}` explicitly to `<SerwistProvider>` so transient mobile reconnects do not trigger jarring full-page reloads. Pass `{ updateViaCache: "none" }` to `navigator.serviceWorker.register(...)` so browser HTTP caches never serve stale Service Worker scripts.
 
 ### Bad
 
-```ts
-self.addEventListener("install", () => {
-  self.skipWaiting();
-});
-self.addEventListener("fetch", (event) => {
-  event.respondWith(caches.open('v1').then(async (cache) => {
-    const res = await fetch(event.request);
-    await cache.put(event.request, res.clone());
-    return res;
-  }));
-});
+```tsx
+import { Serwist } from "serwist";
+import { SerwistProvider } from "@serwist/next/react";
+
+const serwist = new Serwist({ skipWaiting: true });
+navigator.serviceWorker.register("/sw.js");
+export const App = ({ children }: { children: React.ReactNode }) => <SerwistProvider swUrl="/sw.js">{children}</SerwistProvider>;
 ```
 
 ### Good
 
-```ts
-self.addEventListener("message", (event) => {
-  if (event.data?.type === "SKIP_WAITING") self.skipWaiting();
-});
-self.addEventListener("activate", (event) => {
-  event.waitUntil(caches.keys().then((keys) => Promise.all(
-    keys.filter((k) => k !== "v2").map((k) => caches.delete(k)),
-  )));
-});
-self.addEventListener("fetch", (event) => {
-  const url = new URL(event.request.url);
-  if (url.pathname.startsWith("/api/")) return;
-  if (event.request.headers.get("Authorization")) return;
-  event.respondWith((async () => {
-    const res = await fetch(event.request);
-    const cc = res.headers.get("Cache-Control") || "";
-    if (cc.includes("no-store") || cc.includes("private") || res.headers.has("Set-Cookie")) return res;
-    const cache = await caches.open("v2");
-    await cache.put(event.request, res.clone());
-    return res;
-  })());
-});
+```tsx
+import { Serwist } from "serwist";
+import { SerwistProvider } from "@serwist/next/react";
+
+const serwist = new Serwist({ skipWaiting: false });
+navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" });
+export const App = ({ children }: { children: React.ReactNode }) => <SerwistProvider swUrl="/sw.js" reloadOnOnline={false}>{children}</SerwistProvider>;
 ```
 
 <a id="pwa-003"></a>
@@ -550,17 +562,20 @@ Content-Security-Policy: default-src 'self'; worker-src 'self'; manifest-src 'se
 - **Config keys:** `tiers.static`, `rules.REL-001`, `ignore`
 - **Docs URL:** `docs/rules.md#rel-001`
 
-Flags outbound HTTP calls (`fetch`, `axios`, `undici.request`, `got`) missing explicit `timeout`/`signal` or setting disabled timeouts (`0`/`false`), and `ky` calls explicitly setting `timeout: false` or `timeout: 0`. Skips test files, declaration files, `Request` passthroughs, and Service Worker files.
+Flags outbound HTTP/network calls (`fetch`, DI-injected `fetchImpl`/`*.fetchImpl`, `axios`, `undici.request`, `got`, `@aws-sdk/client-s3` `new S3Client`, and `nodemailer.createTransport`) missing explicit `timeout`/`signal`/`requestHandler`/`connectionTimeout`/`socketTimeout` or setting disabled timeouts (`0`/`false`/`Infinity`/`null`/`undefined`), and `ky` calls explicitly setting `timeout: false` or `timeout: 0`. Skips test files, declaration files, `Request` passthroughs, Service Worker files, and `nodemailer` `{ jsonTransport: true }` / `{ streamTransport: true }`.
 
 ### Remediation
 
-Pass an explicit timeout/abort signal (e.g. `signal: AbortSignal.timeout(5000)` for `fetch`/`undici`, or a finite positive `timeout` for `axios`/`got`). Do not set `timeout: false` or `timeout: 0`.
+Pass an explicit timeout/abort signal (e.g. `signal: AbortSignal.timeout(5000)` for `fetch`/`fetchImpl`/`undici`, a finite positive `timeout` for `axios`/`got`, `requestHandler: new NodeHttpHandler({ requestTimeout: 5000, connectionTimeout: 3000 })` for `S3Client`, or `connectionTimeout` + `socketTimeout` for `nodemailer.createTransport`). Do not set `timeout: false` or `timeout: 0`.
 
 ### Bad
 
 ```ts
 const res = await fetch("https://api.example.com/users");
+await this.fetchImpl("https://api.example.com/users");
 await axios.get("https://api.example.com/users", { timeout: 0 });
+const s3 = new S3Client({ region: "us-east-1" });
+const mailer = nodemailer.createTransport({ host: "smtp.example.com", port: 587 });
 await ky.get("https://api.example.com/users", { timeout: false });
 ```
 
@@ -568,7 +583,10 @@ await ky.get("https://api.example.com/users", { timeout: false });
 
 ```ts
 const res = await fetch("https://api.example.com/users", { signal: AbortSignal.timeout(5000) });
+await this.fetchImpl("https://api.example.com/users", { signal: AbortSignal.timeout(5000) });
 await axios.get("https://api.example.com/users", { timeout: 5000 });
+const s3 = new S3Client({ region: "us-east-1", requestHandler: new NodeHttpHandler({ requestTimeout: 5000, connectionTimeout: 3000 }) });
+const mailer = nodemailer.createTransport({ host: "smtp.example.com", port: 587, connectionTimeout: 5000, socketTimeout: 10000 });
 await ky.get("https://api.example.com/users");
 ```
 
@@ -581,25 +599,31 @@ await ky.get("https://api.example.com/users");
 - **Config keys:** `tiers.static`, `rules.REL-002`, `ignore`
 - **Docs URL:** `docs/rules.md#rel-002`
 
-Flags missing or unbounded pool/timeout configuration (`max`, `connectionTimeoutMillis`, `idleTimeoutMillis`, `connectTimeout`, `maxRetriesPerRequest`) for `pg`, `pg-pool`, `postgres`, `knex`, `mysql2`, `ioredis`, and `redis`. Exempts `maxRetriesPerRequest: null` when `bullmq` is imported in the same file.
+Flags missing or unbounded pool/timeout configuration (`max`, `connectionTimeoutMillis`, `idleTimeoutMillis`, `connectTimeout`, `commandTimeout`, `maxRetriesPerRequest`) and missing `.on("error", ...)` listeners for `pg`, `pg-pool`, `postgres`, `knex`, `mysql2`, `ioredis`, and `redis`. Exempts `maxRetriesPerRequest: null` when `bullmq` is imported in the same file, and exempts `commandTimeout` on BullMQ Redis connections (`bullmq` imported or `maxRetriesPerRequest: null`).
 
 ### Remediation
 
-Configure finite, positive pool bounds and timeouts (e.g. `max`, `connectionTimeoutMillis`, `idleTimeoutMillis`, `connectTimeout`). Avoid `0`, `Infinity`, or unbounded retry settings (`maxRetriesPerRequest: null` is only exempt when `bullmq` is imported in the same file).
+Configure finite, positive pool bounds and timeouts (e.g. `max`, `connectionTimeoutMillis`, `idleTimeoutMillis`, `connectTimeout`, and `commandTimeout` for non-BullMQ `ioredis`) and attach an `.on("error", ...)` listener on `pg` `Pool` and `ioredis`/`redis` clients. Avoid `0`, `Infinity`, or unbounded retry settings (`maxRetriesPerRequest: null` is only exempt when `bullmq` is imported in the same file; `commandTimeout` is exempt on BullMQ Redis connections).
 
 ### Bad
 
 ```ts
 import { Pool } from "pg";
+import Redis from "ioredis";
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 const pool2 = new Pool({ max: 0, connectionTimeoutMillis: 0 });
+const redis = new Redis(process.env.REDIS_URL!);
 ```
 
 ### Good
 
 ```ts
 import { Pool } from "pg";
+import Redis from "ioredis";
 const pool = new Pool({ max: 10, connectionTimeoutMillis: 5000, idleTimeoutMillis: 30000 });
+pool.on("error", (err) => console.error(err));
+const redis = new Redis(process.env.REDIS_URL!, { connectTimeout: 5000, commandTimeout: 5000 });
+redis.on("error", (err) => console.error(err));
 ```
 
 <a id="rel-003"></a>
@@ -644,11 +668,11 @@ await fetch("https://api.example.com/notify", { signal: AbortSignal.timeout(5000
 - **Config keys:** `queues.provider`, `queues.dir`, `queues.requireBackoff`, `tiers.static`, `rules.REL-004`, `ignore`
 - **Docs URL:** `docs/rules.md#rel-004`
 
-Import-gated for `bullmq` and `pg-boss`: flags missing/unbounded job retry `attempts`, missing `backoff` (when `attempts > 1` and `queues.requireBackoff !== false`), simultaneous `removeOnComplete: false` and `removeOnFail: false`, `Worker` missing `concurrency`, and pg-boss unbounded retries or missing `work()` batch/team bounds. Respects `defaultJobOptions` in the same file.
+Import-gated for `bullmq` and `pg-boss`: flags missing/unbounded job retry `attempts`, missing `backoff` (when `attempts > 1` and `queues.requireBackoff !== false`), `removeOnFail: false` (standalone or with `removeOnComplete: false`), warns on `removeOnFail: true` (silent DLQ drop), flags BullMQ `Worker` missing `concurrency` or `.on("error", ...)` listener, and flags pg-boss unbounded retries or missing `work()` batch/team bounds. Respects `defaultJobOptions` in the same file.
 
 ### Remediation
 
-Bound queue retries, backoff, retention, and worker concurrency: for BullMQ set finite `attempts`, `backoff` (when `attempts > 1`), do not set both `removeOnComplete: false` and `removeOnFail: false`, and set `Worker` `concurrency`. For pg-boss bound `retryLimit`, configure `retryBackoff`/`retryDelay`, and pass `batchSize`/`teamSize`/`localConcurrency` to `work()`.
+Bound queue retries, backoff, retention, and worker concurrency/error handling: for BullMQ set finite `attempts`, `backoff` (when `attempts > 1`), bound failed-job retention (do not set `removeOnFail: false`; prefer `{ count: 1000, age: 86400 }` or a positive count over `removeOnFail: true`), set `Worker` `concurrency`, and attach `worker.on("error", ...)`. For pg-boss bound `retryLimit`, configure `retryBackoff`/`retryDelay`, and pass `batchSize`/`teamSize`/`localConcurrency` to `work()`.
 
 ### Bad
 
@@ -667,10 +691,11 @@ const q = new Queue("emails", {
     attempts: 3,
     backoff: { type: "exponential", delay: 1000 },
     removeOnComplete: true,
-    removeOnFail: 100,
+    removeOnFail: { count: 1000, age: 86400 },
   },
 });
 const w = new Worker("emails", async (job) => {}, { concurrency: 5 });
+w.on("error", (err) => console.error(err));
 ```
 
 <a id="test-001"></a>
@@ -756,17 +781,19 @@ expect(rows[0]?.ok).toBe(1);
 - **Config keys:** `tiers.static`, `rules.TS-001`, `ignore`
 - **Docs URL:** `docs/rules.md#ts-001`
 
-Flags `@ts-ignore`, `@ts-expect-error` without a justification comment, and `as any` outside `*.{spec,test}.{ts,tsx,mts,cts}` and `*.d.{ts,mts,cts}`.
+Flags `@ts-ignore`, `@ts-expect-error` without a justification comment, `as any`, double-casts through `unknown` (`as unknown as T` / `<T>(<unknown>x)`), and legacy `<any>x` assertions outside `*.{spec,test}.{ts,tsx,mts,cts}`, `__tests__/**`, and `*.d.{ts,mts,cts}`.
 
 ### Remediation
 
-Replace `as any` with `unknown` and narrow with a type guard. Replace `@ts-ignore` with a proper type fix or a justified `@ts-expect-error -- <reason>`.
+Replace `as any`, `as unknown as T`, and `<any>x` assertions with `unknown` and narrow with a type guard or schema parser. Replace `@ts-ignore` with a proper type fix or a justified `@ts-expect-error -- <reason>`.
 
 ### Bad
 
 ```ts
 // @ts-ignore
 const id = (input as any).id;
+const user = payload as unknown as { id: string };
+const legacy = <any>rawInput;
 
 // @ts-expect-error
 const count: number = "1";
