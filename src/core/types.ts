@@ -158,6 +158,39 @@ export interface UxFetchedResource {
   readonly headers: Readonly<Record<string, string>>;
 }
 
+export interface UxErrorProbe {
+  readonly url: string;
+  readonly status: number;
+  readonly headers: Readonly<Record<string, string>>;
+}
+
+export interface UxAxeViolation {
+  readonly id: string;
+  readonly impact?: string;
+  readonly description: string;
+  readonly help: string;
+  readonly helpUrl?: string;
+  readonly nodes: readonly {
+    readonly target: readonly string[];
+    readonly html?: string;
+  }[];
+}
+
+export interface UxUnlabeledControl {
+  readonly selector: string;
+  readonly tag: string;
+  readonly role?: string;
+}
+
+export interface UxA11ySnapshot {
+  readonly htmlLang?: string;
+  readonly mainLandmarkCount: number;
+  readonly visibleH1Count: number;
+  readonly unlabeledControls: readonly UxUnlabeledControl[];
+  readonly axeAvailable: boolean;
+  readonly axeViolations: readonly UxAxeViolation[];
+}
+
 export interface UxPageSnapshot {
   readonly route: string;
   readonly url: string;
@@ -175,12 +208,14 @@ export interface UxPageSnapshot {
   readonly manifestHref?: string;
   readonly serviceWorkerScriptUrls: readonly string[];
   readonly cacheEntries: readonly UxCacheEntry[];
+  readonly a11y?: UxA11ySnapshot;
 }
 
 export interface UxRunSnapshot {
   readonly baseUrl: string;
   readonly pages: readonly UxPageSnapshot[];
   readonly pwaResources: readonly UxFetchedResource[];
+  readonly errorProbe?: UxErrorProbe;
 }
 
 export interface RedChalkConfig {

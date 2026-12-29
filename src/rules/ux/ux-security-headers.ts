@@ -13,7 +13,9 @@ const UX_005_CODE = "UX-005";
 const UX_005_DOCS_URL = formatRuleDocsUrl(UX_005_CODE);
 
 export const UX_005_REMEDIATION =
-  "Send `X-Content-Type-Options: nosniff`, clickjacking protection (`X-Frame-Options` or CSP `frame-ancestors`), a safe `Referrer-Policy`, HSTS on HTTPS origins, a strict CSP (`default-src`, `object-src 'none'`, no `'unsafe-inline'`/`'unsafe-eval'` on effective `script-src`), and `Cache-Control: no-store` (without `public`) on API responses.";
+  "Send `X-Content-Type-Options: nosniff`, clickjacking protection (`X-Frame-Options` or CSP `frame-ancestors`), a safe `Referrer-Policy`, HSTS on HTTPS origins, a strict CSP (`default-src`, `object-src 'none'`, no `'unsafe-inline'`/`'unsafe-eval'` on effective `script-src`, fresh per-request CSP nonces with no `x-nonce` response header leak), matching core security headers on 404 error responses, and `Cache-Control: no-store` (without `public`) on API responses.";
+
+const CSP_NONCE_TOKEN_PATTERN = /^'nonce-([^']+)'$/i;
 
 const SAFE_REFERRER_POLICIES = new Set([
   "no-referrer",
@@ -188,13 +190,46 @@ function normalizeCspTokens(tokens: readonly string[]): readonly string[] {
   return tokens.map((token) => token.toLowerCase());
 }
 
+export function extractScriptCspNonces(
+  policies: readonly CspPolicy[],
+): readonly string[] {
+  const nonces = new Set<string>();
+  for (const policy of policies) {
+    const tokenLists: Array<readonly string[]> = [];
+    const explicitScriptSrc = policy.get("script-src");
+    if (explicitScriptSrc !== undefined) {
+      tokenLists.push(explicitScriptSrc);
+    } else {
+      const fallbackDefaultSrc = policy.get("default-src");
+      if (fallbackDefaultSrc !== undefined) {
+        tokenLists.push(fallbackDefaultSrc);
+      }
+    }
+    const scriptSrcElem = policy.get("script-src-elem");
+    if (scriptSrcElem !== undefined) {
+      tokenLists.push(scriptSrcElem);
+    }
+
+    for (const tokens of tokenLists) {
+      for (const token of tokens) {
+        const match = CSP_NONCE_TOKEN_PATTERN.exec(token.trim());
+        const nonce = match?.[1];
+        if (nonce !== undefined && nonce.length > 0) {
+          nonces.add(nonce);
+        }
+      }
+    }
+  }
+  return [...nonces];
+}
+
 export const uxSecurityHeadersRule: Rule = {
   code: UX_005_CODE,
   tier: "ux",
   defaultSeverity: "error",
   title: "Enforce live HTTP security headers and API cache-control",
   description:
-    "Verifies live document security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options` or CSP `frame-ancestors`, `Referrer-Policy`, HSTS on HTTPS or `security.requireHsts`, strict CSP with effective `script-src` checks) and ensures observed `ux.apiPathPrefix` `< 400` responses set `Cache-Control: no-store` without `public` (RFC 9111).",
+    "Verifies live document security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options` or CSP `frame-ancestors`, `Referrer-Policy`, HSTS on HTTPS or `security.requireHsts`, strict CSP with effective `script-src` checks, per-request CSP nonce rotation across dual-viewport navigations, and absence of leaked `x-nonce` response headers), checks that 404 error probe responses preserve core security headers, and ensures observed `ux.apiPathPrefix` `< 400` responses set `Cache-Control: no-store` without `public` (RFC 9111).",
   remediation: UX_005_REMEDIATION,
   configKeys: [
     "tiers.ux",
@@ -211,16 +246,17 @@ export const uxSecurityHeadersRule: Rule = {
     lang: "http",
     bad: [
       "HTTP/1.1 200 OK",
-      "Content-Security-Policy: default-src 'self' 'unsafe-inline' 'unsafe-eval'",
-      "# Missing X-Content-Type-Options, Referrer-Policy, and API Cache-Control: no-store",
+      "Content-Security-Policy: default-src 'self' 'unsafe-inline' 'unsafe-eval'; script-src 'nonce-static-123'",
+      "x-nonce: static-123",
+      "# Missing X-Content-Type-Options, Referrer-Policy, 404 error headers, and API Cache-Control: no-store",
     ].join("\n"),
     good: [
       "HTTP/1.1 200 OK",
       "X-Content-Type-Options: nosniff",
       "Referrer-Policy: strict-origin-when-cross-origin",
       "Strict-Transport-Security: max-age=31536000; includeSubDomains",
-      "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'",
-      "# On /api/* responses:",
+      "Content-Security-Policy: default-src 'self'; script-src 'self' 'nonce-<fresh-per-request>'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'",
+      "# Same core security headers on 404 error responses, no x-nonce response header, and on /api/* responses:",
       "Cache-Control: no-store",
     ].join("\n"),
   },
@@ -236,12 +272,53 @@ export const uxSecurityHeadersRule: Rule = {
 
     const violations: Violation[] = [];
     const seenDocUrls = new Set<string>();
+    const seenXNonceUrls = new Set<string>();
     const seenApiResponses = new Set<string>();
+    const routeNavNonces = new Map<
+      string,
+      { readonly route: string; readonly url: string; readonly navNonces: Array<readonly string[]> }
+    >();
 
     for (const page of snapshot.pages) {
+      const headers = page.documentHeaders;
+      const cspRaw = getHeaderValue(headers, "content-security-policy");
+      const cspPolicies =
+        cspRaw !== undefined && cspRaw.trim().length > 0
+          ? parseCspPolicies(cspRaw)
+          : [];
+
+      // Collect per-navigation CSP script nonces for Check 8 (nonce rotation across viewports).
+      const routeKey = page.url.length > 0 ? page.url : page.route;
+      const existingNavGroup = routeNavNonces.get(routeKey);
+      const pageNonces = extractScriptCspNonces(cspPolicies);
+      if (existingNavGroup !== undefined) {
+        existingNavGroup.navNonces.push(pageNonces);
+      } else {
+        routeNavNonces.set(routeKey, {
+          route: page.route,
+          url: page.url,
+          navNonces: [pageNonces],
+        });
+      }
+
+      // Check 8a: x-nonce response header leak on any document navigation
+      if (
+        !seenXNonceUrls.has(page.url) &&
+        getHeaderValue(headers, "x-nonce") !== undefined
+      ) {
+        seenXNonceUrls.add(page.url);
+        violations.push({
+          code: UX_005_CODE,
+          severity: context.severity,
+          file: page.url,
+          message: `Document response for ${page.route} exposes an \`x-nonce\` response header, leaking the CSP script nonce to clients and proxies.`,
+          fix: "Remove the `x-nonce` HTTP response header; pass per-request nonces internally (e.g. via request headers or SSR context) instead of emitting them on HTTP responses.",
+          docsUrl: UX_005_DOCS_URL,
+        });
+      }
+
       if (!seenDocUrls.has(page.url)) {
         seenDocUrls.add(page.url);
-        const headers = page.documentHeaders;
 
         // 1. X-Content-Type-Options: nosniff
         const contentTypeOptions = getHeaderValue(
@@ -258,13 +335,6 @@ export const uxSecurityHeadersRule: Rule = {
             docsUrl: UX_005_DOCS_URL,
           });
         }
-
-        // Parse CSP once for both clickjacking and strict CSP checks
-        const cspRaw = getHeaderValue(headers, "content-security-policy");
-        const cspPolicies =
-          cspRaw !== undefined && cspRaw.trim().length > 0
-            ? parseCspPolicies(cspRaw)
-            : [];
 
         // 2. Clickjacking protection: X-Frame-Options OR CSP frame-ancestors
         const xfo = getHeaderValue(headers, "x-frame-options");
@@ -463,6 +533,138 @@ export const uxSecurityHeadersRule: Rule = {
             docsUrl: UX_005_DOCS_URL,
           });
         }
+      }
+    }
+
+    // 7. 404 errorProbe core security headers & x-nonce leak check
+    if (snapshot.errorProbe !== undefined) {
+      const probe = snapshot.errorProbe;
+      const probeHeaders = probe.headers;
+      const probeLabel = `Error response (HTTP ${probe.status}) for ${probe.url}`;
+
+      const probeContentTypeOptions = getHeaderValue(
+        probeHeaders,
+        "x-content-type-options",
+      );
+      if (probeContentTypeOptions?.trim().toLowerCase() !== "nosniff") {
+        violations.push({
+          code: UX_005_CODE,
+          severity: context.severity,
+          file: probe.url,
+          message: `${probeLabel} is missing \`X-Content-Type-Options: nosniff\` (received: ${probeContentTypeOptions ?? "missing"}).`,
+          fix: "Apply core security headers including `X-Content-Type-Options: nosniff` to 404/error responses as well as normal routes.",
+          docsUrl: UX_005_DOCS_URL,
+        });
+      }
+
+      const probeCspRaw = getHeaderValue(
+        probeHeaders,
+        "content-security-policy",
+      );
+      const probeCspPolicies =
+        probeCspRaw !== undefined && probeCspRaw.trim().length > 0
+          ? parseCspPolicies(probeCspRaw)
+          : [];
+
+      const probeXfo = getHeaderValue(probeHeaders, "x-frame-options");
+      if (
+        !isValidXFrameOptions(probeXfo) &&
+        !hasValidFrameAncestors(probeCspPolicies)
+      ) {
+        violations.push({
+          code: UX_005_CODE,
+          severity: context.severity,
+          file: probe.url,
+          message: `${probeLabel} lacks clickjacking protection (\`X-Frame-Options: DENY|SAMEORIGIN\` or CSP \`frame-ancestors\`).`,
+          fix: "Send `Content-Security-Policy: frame-ancestors 'none'` and/or `X-Frame-Options: DENY` on 404/error responses.",
+          docsUrl: UX_005_DOCS_URL,
+        });
+      }
+
+      const probeReferrerPolicy = getHeaderValue(
+        probeHeaders,
+        "referrer-policy",
+      );
+      if (!isSafeReferrerPolicy(probeReferrerPolicy)) {
+        violations.push({
+          code: UX_005_CODE,
+          severity: context.severity,
+          file: probe.url,
+          message: `${probeLabel} has a missing or unsafe \`Referrer-Policy\` header (received: ${probeReferrerPolicy ?? "missing"}).`,
+          fix: "Send a safe `Referrer-Policy` (such as `strict-origin-when-cross-origin`) on 404/error responses.",
+          docsUrl: UX_005_DOCS_URL,
+        });
+      }
+
+      if (isHttpsUrl(probe.url) || requireHsts) {
+        const probeHsts = getHeaderValue(
+          probeHeaders,
+          "strict-transport-security",
+        );
+        if (!isValidHsts(probeHsts)) {
+          violations.push({
+            code: UX_005_CODE,
+            severity: context.severity,
+            file: probe.url,
+            message: `${probeLabel} is missing a valid \`Strict-Transport-Security\` header with positive \`max-age\` (received: ${probeHsts ?? "missing"}).`,
+            fix: "Send `Strict-Transport-Security: max-age=31536000; includeSubDomains` on HTTPS 404/error responses.",
+            docsUrl: UX_005_DOCS_URL,
+          });
+        }
+      }
+
+      if (requireCsp && probeCspPolicies.length === 0) {
+        violations.push({
+          code: UX_005_CODE,
+          severity: context.severity,
+          file: probe.url,
+          message: `${probeLabel} is missing a \`Content-Security-Policy\` header.`,
+          fix: "Apply `Content-Security-Policy` to 404/error responses (e.g. via global middleware or reverse proxy headers).",
+          docsUrl: UX_005_DOCS_URL,
+        });
+      }
+
+      if (getHeaderValue(probeHeaders, "x-nonce") !== undefined) {
+        violations.push({
+          code: UX_005_CODE,
+          severity: context.severity,
+          file: probe.url,
+          message: `${probeLabel} exposes an \`x-nonce\` response header, leaking the CSP script nonce to clients and proxies.`,
+          fix: "Remove the `x-nonce` HTTP response header from error responses as well as normal routes.",
+          docsUrl: UX_005_DOCS_URL,
+        });
+      }
+    }
+
+    // 8b. CSP script nonce rotation across repeated navigations (e.g. dual viewports) of the same route
+    for (const group of routeNavNonces.values()) {
+      if (group.navNonces.length < 2) {
+        continue;
+      }
+      const seenNonces = new Set<string>();
+      const reusedNonces = new Set<string>();
+      for (const navNonces of group.navNonces) {
+        for (const nonce of navNonces) {
+          if (seenNonces.has(nonce)) {
+            reusedNonces.add(nonce);
+          } else {
+            seenNonces.add(nonce);
+          }
+        }
+      }
+      if (reusedNonces.size > 0) {
+        const formatted = [...reusedNonces]
+          .sort((a, b) => a.localeCompare(b))
+          .map((n) => `'nonce-${n}'`)
+          .join(", ");
+        violations.push({
+          code: UX_005_CODE,
+          severity: context.severity,
+          file: group.url,
+          message: `Content-Security-Policy on ${group.route} reuses a static script nonce across multiple navigations (${formatted}).`,
+          fix: "Generate a fresh cryptographically random CSP nonce (e.g. `crypto.randomBytes(16).toString(\"base64\")`) per HTTP request instead of reusing a static or cached nonce.",
+          docsUrl: UX_005_DOCS_URL,
+        });
       }
     }
 

@@ -5,14 +5,18 @@ import { RedChalkError } from "./errors.ts";
 import type {
   ResolvedRedChalkConfig,
   RuleContext,
+  UxA11ySnapshot,
+  UxAxeViolation,
   UxCacheEntry,
   UxConsoleError,
+  UxErrorProbe,
   UxFetchedResource,
   UxMediaElement,
   UxPageSnapshot,
   UxResponseRecord,
   UxRunSnapshot,
   UxTouchTarget,
+  UxUnlabeledControl,
   UxViewport,
 } from "./types.ts";
 
@@ -26,6 +30,8 @@ export const DEFAULT_UX_NAVIGATION_TIMEOUT_MS = 15_000;
 export const DEFAULT_UX_MAX_CLS = 0.1;
 export const DEFAULT_UX_MIN_TOUCH_TARGET_PX = 44;
 export const DEFAULT_API_PATH_PREFIX = "/api/";
+export const DEFAULT_ERROR_PROBE_PATH = "/__red_chalk_404_probe__";
+export const SETTLE_ANIMATIONS_MAX_MS = 500;
 
 export interface PlaywrightConsoleMessageLike {
   type(): string;
@@ -62,6 +68,10 @@ export interface PlaywrightPageLike {
   on(event: "pageerror", listener: (err: unknown) => void): void;
   on(event: "response", listener: (res: PlaywrightResponseLike) => void): void;
   addInitScript(script: string): Promise<void>;
+  addScriptTag?: (options: {
+    readonly content?: string;
+    readonly path?: string;
+  }) => Promise<unknown>;
   goto(
     url: string,
     options?: { readonly waitUntil?: string; readonly timeout?: number },
@@ -90,6 +100,7 @@ export interface PlaywrightModuleLike {
 }
 
 export type PlaywrightLoader = (cwd: string) => PlaywrightModuleLike;
+export type AxeSourceLoader = (cwd: string) => string | undefined;
 
 function normalizeHeaders(
   headers: Record<string, string>,
@@ -180,6 +191,29 @@ export function loadPlaywright(
   }
 }
 
+export function loadAxeCoreSource(
+  cwd: string,
+  axeSourceLoader?: AxeSourceLoader,
+): string | undefined {
+  if (axeSourceLoader !== undefined) {
+    return axeSourceLoader(cwd);
+  }
+  try {
+    const mod: unknown = createRequire(
+      pathToFileURL(path.join(cwd, "package.json")).href,
+    )("axe-core");
+    if (typeof mod === "object" && mod !== null && "source" in mod) {
+      const source: unknown = Reflect.get(mod, "source");
+      if (typeof source === "string" && source.length > 0) {
+        return source;
+      }
+    }
+  } catch {
+    // axe-core is optional; fall back to deterministic DOM a11y checks.
+  }
+  return undefined;
+}
+
 const CLS_INIT_SCRIPT = `
 (() => {
   window.__redChalkCls = 0;
@@ -200,15 +234,83 @@ const CLS_INIT_SCRIPT = `
 })();
 `;
 
-const SETTLE_RAF_SCRIPT = `
-new Promise((resolve) => {
-  if (typeof requestAnimationFrame === "function") {
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)));
-  } else {
-    resolve(undefined);
+export const SETTLE_RAF_SCRIPT = `
+(async () => {
+  await new Promise((resolve) => {
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)));
+    } else {
+      resolve(undefined);
+    }
+  });
+  try {
+    if (typeof document !== "undefined" && typeof document.getAnimations === "function") {
+      const animations = document.getAnimations();
+      const finite = animations.filter((anim) => {
+        if (!anim || anim.playState !== "running") {
+          return false;
+        }
+        if (!anim.effect || typeof anim.effect.getComputedTiming !== "function") {
+          return false;
+        }
+        const timing = anim.effect.getComputedTiming();
+        return timing !== null && timing !== undefined && Number.isFinite(timing.iterations);
+      });
+      if (finite.length > 0) {
+        let timer;
+        await Promise.race([
+          Promise.allSettled(finite.map((anim) => anim.finished)),
+          new Promise((resolve) => {
+            timer = setTimeout(resolve, ${SETTLE_ANIMATIONS_MAX_MS});
+          })
+        ]);
+        if (timer !== undefined) {
+          clearTimeout(timer);
+        }
+      }
+    }
+  } catch {
+    // Animation settling unavailable in this browser context.
   }
-})
+})()
 `;
+
+const AXE_RUN_SCRIPT = `
+(async () => {
+  if (typeof window === "undefined" || !window.axe || typeof window.axe.run !== "function") {
+    return { available: false, violations: [] };
+  }
+  const result = await window.axe.run(document, {
+    runOnly: {
+      type: "tag",
+      values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
+    }
+  });
+  const violations = Array.isArray(result && result.violations)
+    ? result.violations.map((v) => ({
+        id: String(v && v.id ? v.id : ""),
+        ...(typeof (v && v.impact) === "string" && v.impact.length > 0 ? { impact: v.impact } : {}),
+        description: String(v && v.description ? v.description : ""),
+        help: String(v && v.help ? v.help : ""),
+        ...(typeof (v && v.helpUrl) === "string" && v.helpUrl.length > 0 ? { helpUrl: v.helpUrl } : {}),
+        nodes: Array.isArray(v && v.nodes)
+          ? v.nodes.map((n) => ({
+              target: Array.isArray(n && n.target) ? n.target.map((t) => String(t)) : [],
+              ...(typeof (n && n.html) === "string" && n.html.length > 0 ? { html: n.html } : {})
+            }))
+          : []
+      }))
+    : [];
+  return { available: true, violations };
+})()
+`;
+
+interface RawDomA11ySnapshot {
+  readonly htmlLang?: string;
+  readonly mainLandmarkCount: number;
+  readonly visibleH1Count: number;
+  readonly unlabeledControls: readonly UxUnlabeledControl[];
+}
 
 interface RawDomSnapshot {
   readonly scrollWidth: number;
@@ -219,9 +321,65 @@ interface RawDomSnapshot {
   readonly manifestHref?: string;
   readonly serviceWorkerScriptUrls: readonly string[];
   readonly cacheEntries: readonly UxCacheEntry[];
+  readonly a11y?: RawDomA11ySnapshot;
 }
 
-function buildDomSnapshotScript(collectTouchTargets: boolean): string {
+interface RawAxeRunResult {
+  readonly available?: boolean;
+  readonly violations?: readonly unknown[];
+}
+
+function normalizeAxeViolations(raw: readonly unknown[] | undefined): readonly UxAxeViolation[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const normalized: UxAxeViolation[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) {
+      continue;
+    }
+    const idVal: unknown = Reflect.get(item, "id");
+    const id = typeof idVal === "string" ? idVal.trim() : "";
+    if (id.length === 0) {
+      continue;
+    }
+    const impactVal: unknown = Reflect.get(item, "impact");
+    const descVal: unknown = Reflect.get(item, "description");
+    const helpVal: unknown = Reflect.get(item, "help");
+    const helpUrlVal: unknown = Reflect.get(item, "helpUrl");
+    const nodesVal: unknown = Reflect.get(item, "nodes");
+
+    const nodes: Array<{ readonly target: readonly string[]; readonly html?: string }> = [];
+    if (Array.isArray(nodesVal)) {
+      for (const rawNode of nodesVal) {
+        if (typeof rawNode !== "object" || rawNode === null) {
+          continue;
+        }
+        const targetVal: unknown = Reflect.get(rawNode, "target");
+        const htmlVal: unknown = Reflect.get(rawNode, "html");
+        const target = Array.isArray(targetVal)
+          ? targetVal.filter((t): t is string => typeof t === "string" && t.length > 0)
+          : [];
+        nodes.push({
+          target,
+          ...(typeof htmlVal === "string" && htmlVal.length > 0 ? { html: htmlVal } : {}),
+        });
+      }
+    }
+
+    normalized.push({
+      id,
+      ...(typeof impactVal === "string" && impactVal.length > 0 ? { impact: impactVal } : {}),
+      description: typeof descVal === "string" ? descVal : "",
+      help: typeof helpVal === "string" ? helpVal : id,
+      ...(typeof helpUrlVal === "string" && helpUrlVal.length > 0 ? { helpUrl: helpUrlVal } : {}),
+      nodes,
+    });
+  }
+  return normalized;
+}
+
+export function buildDomSnapshotScript(collectTouchTargets: boolean): string {
   return `
 (async () => {
   const describeSelector = (el) => {
@@ -242,6 +400,25 @@ function buildDomSnapshotScript(collectTouchTargets: boolean): string {
     }
     const rect = el.getBoundingClientRect();
     return rect.width > 0 || rect.height > 0;
+  };
+
+  const isAriaHidden = (el) => {
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      if (cur.getAttribute("aria-hidden") === "true" || cur.hasAttribute("hidden")) {
+        return true;
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  };
+
+  const isLandmarkVisible = (el) => {
+    if (isAriaHidden(el)) {
+      return false;
+    }
+    const style = window.getComputedStyle(el);
+    return style.display !== "none" && style.visibility !== "hidden";
   };
 
   const touchTargets = [];
@@ -372,6 +549,157 @@ function buildDomSnapshotScript(collectTouchTargets: boolean): string {
     // Cache Storage API unavailable on this origin.
   }
 
+  // Deterministic DOM accessibility snapshot
+  const rawHtmlLang = (document.documentElement?.getAttribute("lang") || "").trim();
+  const htmlLang = rawHtmlLang.length > 0 ? rawHtmlLang : undefined;
+
+  let mainLandmarkCount = 0;
+  for (const el of document.querySelectorAll('main, [role="main"]')) {
+    if (isLandmarkVisible(el)) {
+      mainLandmarkCount += 1;
+    }
+  }
+
+  let visibleH1Count = 0;
+  for (const el of document.querySelectorAll('h1, [role="heading"][aria-level="1"]')) {
+    if (!isAriaHidden(el) && isVisible(el)) {
+      visibleH1Count += 1;
+    }
+  }
+
+  const getLabelTextOutsideControl = (labelEl, controlEl) => {
+    let text = "";
+    const collect = (node) => {
+      if (!node || node === controlEl) {
+        return;
+      }
+      if (node.nodeType === 3) {
+        text += node.textContent || "";
+        return;
+      }
+      if (node.nodeType === 1) {
+        const nodeTag = node.tagName.toLowerCase();
+        if (nodeTag === "select" || nodeTag === "textarea" || nodeTag === "input") {
+          return;
+        }
+        for (const child of node.childNodes) {
+          collect(child);
+        }
+      }
+    };
+    collect(labelEl);
+    return text.trim();
+  };
+
+  const hasAssociatedLabel = (el) => {
+    const enclosing = el.closest("label");
+    if (enclosing && getLabelTextOutsideControl(enclosing, el).length > 0) {
+      return true;
+    }
+    const id = el.getAttribute("id");
+    if (id && id.trim().length > 0) {
+      for (const lbl of document.querySelectorAll("label[for]")) {
+        if (lbl.getAttribute("for") === id && (lbl.textContent || "").trim().length > 0) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const hasAccessibleName = (el) => {
+    if ((el.getAttribute("aria-label") || "").trim().length > 0) {
+      return true;
+    }
+    const labelledBy = (el.getAttribute("aria-labelledby") || "").trim();
+    if (labelledBy.length > 0) {
+      for (const refId of labelledBy.split(/\\s+/)) {
+        const refEl = document.getElementById(refId);
+        if (
+          refEl &&
+          ((refEl.textContent || "").trim().length > 0 ||
+            (refEl.getAttribute("aria-label") || "").trim().length > 0)
+        ) {
+          return true;
+        }
+      }
+    }
+    if ((el.getAttribute("title") || "").trim().length > 0) {
+      return true;
+    }
+
+    const tag = el.tagName.toLowerCase();
+    if (tag === "input") {
+      const inputType = (el.getAttribute("type") || "text").toLowerCase();
+      if (inputType === "image" && (el.getAttribute("alt") || "").trim().length > 0) {
+        return true;
+      }
+      if (
+        (inputType === "submit" || inputType === "button" || inputType === "reset") &&
+        (el.getAttribute("value") || "").trim().length > 0
+      ) {
+        return true;
+      }
+      return hasAssociatedLabel(el);
+    }
+    if (tag === "select" || tag === "textarea") {
+      return hasAssociatedLabel(el);
+    }
+
+    if ((el.textContent || "").trim().length > 0) {
+      return true;
+    }
+    for (const img of el.querySelectorAll("img[alt]")) {
+      if (img.getAttribute("aria-hidden") !== "true" && (img.getAttribute("alt") || "").trim().length > 0) {
+        return true;
+      }
+    }
+    for (const svgTitle of el.querySelectorAll("svg title")) {
+      if ((svgTitle.textContent || "").trim().length > 0) {
+        return true;
+      }
+    }
+    for (const namedDesc of el.querySelectorAll("[aria-label]")) {
+      if (
+        namedDesc.getAttribute("aria-hidden") !== "true" &&
+        (namedDesc.getAttribute("aria-label") || "").trim().length > 0
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const a11yControlSelector = [
+    "button",
+    "a[href]",
+    'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"])',
+    "select",
+    "textarea",
+    '[role="button"]',
+    '[role="link"]',
+    '[role="checkbox"]',
+    '[role="radio"]',
+    '[role="switch"]',
+    '[role="textbox"]',
+    '[role="combobox"]'
+  ].join(",");
+
+  const unlabeledControls = [];
+  for (const el of document.querySelectorAll(a11yControlSelector)) {
+    if (el.hasAttribute("disabled") || isAriaHidden(el) || !isVisible(el)) {
+      continue;
+    }
+    if (!hasAccessibleName(el)) {
+      const role = (el.getAttribute("role") || "").trim();
+      unlabeledControls.push({
+        selector: describeSelector(el),
+        tag: el.tagName.toLowerCase(),
+        ...(role.length > 0 ? { role } : {})
+      });
+    }
+  }
+
   return {
     scrollWidth: document.documentElement ? document.documentElement.scrollWidth : window.innerWidth,
     innerWidth: window.innerWidth,
@@ -380,7 +708,13 @@ function buildDomSnapshotScript(collectTouchTargets: boolean): string {
     mediaElements,
     ...(manifestHref !== undefined ? { manifestHref } : {}),
     serviceWorkerScriptUrls,
-    cacheEntries
+    cacheEntries,
+    a11y: {
+      ...(htmlLang !== undefined ? { htmlLang } : {}),
+      mainLandmarkCount,
+      visibleH1Count,
+      unlabeledControls
+    }
   };
 })()
 `;
@@ -390,12 +724,13 @@ export interface CollectUxSnapshotOptions {
   readonly cwd: string;
   readonly config: ResolvedRedChalkConfig;
   readonly playwrightLoader?: PlaywrightLoader;
+  readonly axeSourceLoader?: AxeSourceLoader;
 }
 
 export async function collectUxSnapshot(
   options: CollectUxSnapshotOptions,
 ): Promise<UxRunSnapshot> {
-  const { cwd, config, playwrightLoader } = options;
+  const { cwd, config, playwrightLoader, axeSourceLoader } = options;
   const baseUrl = validateUxBaseUrl(config.ux.baseUrl);
   const routes =
     config.ux.routes !== undefined && config.ux.routes.length > 0
@@ -406,6 +741,7 @@ export async function collectUxSnapshot(
     targetUrl: resolveUxRouteUrl(route, baseUrl),
   }));
   const playwright = loadPlaywright(cwd, playwrightLoader);
+  const axeSource = loadAxeCoreSource(cwd, axeSourceLoader);
   const viewports =
     config.ux.viewports !== undefined && config.ux.viewports.length > 0
       ? config.ux.viewports
@@ -419,6 +755,7 @@ export async function collectUxSnapshot(
   const manifestUrls = new Set<string>();
   const swScriptUrls = new Set<string>();
   const pwaResources: UxFetchedResource[] = [];
+  let errorProbe: UxErrorProbe | undefined;
 
   try {
     for (const viewport of viewports) {
@@ -493,6 +830,44 @@ export async function collectUxSnapshot(
               swScriptUrls.add(swUrl);
             }
 
+            let a11y: UxA11ySnapshot | undefined;
+            if (domSnapshot.a11y !== undefined) {
+              let axeAvailable = false;
+              let axeViolations: readonly UxAxeViolation[] = [];
+              if (axeSource !== undefined) {
+                try {
+                  // Inject via page.evaluate (CDP Runtime.evaluate) instead of addScriptTag
+                  // so strict CSP headers enforced by UX-005 do not block inline <script> tags
+                  // or emit false-positive UX-001 console.error violations.
+                  await page.evaluate(axeSource);
+                  const rawAxe = await page.evaluate<RawAxeRunResult>(AXE_RUN_SCRIPT);
+                  if (
+                    rawAxe !== null &&
+                    typeof rawAxe === "object" &&
+                    rawAxe.available === true
+                  ) {
+                    axeAvailable = true;
+                    axeViolations = normalizeAxeViolations(rawAxe.violations);
+                  }
+                } catch {
+                  axeAvailable = false;
+                  axeViolations = [];
+                }
+              }
+
+              const trimmedLang = domSnapshot.a11y.htmlLang?.trim();
+              a11y = {
+                ...(trimmedLang !== undefined && trimmedLang.length > 0
+                  ? { htmlLang: trimmedLang }
+                  : {}),
+                mainLandmarkCount: domSnapshot.a11y.mainLandmarkCount,
+                visibleH1Count: domSnapshot.a11y.visibleH1Count,
+                unlabeledControls: domSnapshot.a11y.unlabeledControls,
+                axeAvailable,
+                axeViolations,
+              };
+            }
+
             const documentStatus = docResponse?.status() ?? 0;
             const documentHeaders =
               docResponse !== null ? normalizeHeaders(docResponse.headers()) : {};
@@ -516,6 +891,7 @@ export async function collectUxSnapshot(
                 : {}),
               serviceWorkerScriptUrls: domSnapshot.serviceWorkerScriptUrls,
               cacheEntries: domSnapshot.cacheEntries,
+              ...(a11y !== undefined ? { a11y } : {}),
             });
           } finally {
             await page.close();
@@ -526,64 +902,76 @@ export async function collectUxSnapshot(
       }
     }
 
-    // Fetch discovered manifest and service worker URLs once per run for header checks.
-    if (manifestUrls.size > 0 || swScriptUrls.size > 0) {
-      const fetchContext = await browser.newContext();
-      try {
-        const fetchResource = async (
-          kind: "manifest" | "service-worker",
-          url: string,
-        ): Promise<void> => {
-          // Reuse headers from an observed page response if browserContext.request is absent
-          if (fetchContext.request === undefined) {
-            for (const pageSnap of pages) {
-              const matched = pageSnap.responses.find((r) => r.url === url);
-              if (matched !== undefined) {
-                pwaResources.push({
-                  kind,
-                  url,
-                  status: matched.status,
-                  headers: matched.headers,
-                });
-                return;
-              }
-            }
-            return;
-          }
-          try {
-            const res = await fetchContext.request.get(url, { timeout });
-            pwaResources.push({
-              kind,
-              url,
-              status: res.status(),
-              headers: normalizeHeaders(res.headers()),
-            });
-          } catch {
-            // If direct fetch fails, fall back to any observed response captured during navigation.
-            for (const pageSnap of pages) {
-              const matched = pageSnap.responses.find((r) => r.url === url);
-              if (matched !== undefined) {
-                pwaResources.push({
-                  kind,
-                  url,
-                  status: matched.status,
-                  headers: matched.headers,
-                });
-                return;
-              }
+    // Fetch discovered manifest/SW URLs and the 404 error probe once per run outside snapshot.pages.
+    const fetchContext = await browser.newContext();
+    try {
+      const fetchResource = async (
+        kind: "manifest" | "service-worker",
+        url: string,
+      ): Promise<void> => {
+        // Reuse headers from an observed page response if browserContext.request is absent
+        if (fetchContext.request === undefined) {
+          for (const pageSnap of pages) {
+            const matched = pageSnap.responses.find((r) => r.url === url);
+            if (matched !== undefined) {
+              pwaResources.push({
+                kind,
+                url,
+                status: matched.status,
+                headers: matched.headers,
+              });
+              return;
             }
           }
-        };
+          return;
+        }
+        try {
+          const res = await fetchContext.request.get(url, { timeout });
+          pwaResources.push({
+            kind,
+            url,
+            status: res.status(),
+            headers: normalizeHeaders(res.headers()),
+          });
+        } catch {
+          // If direct fetch fails, fall back to any observed response captured during navigation.
+          for (const pageSnap of pages) {
+            const matched = pageSnap.responses.find((r) => r.url === url);
+            if (matched !== undefined) {
+              pwaResources.push({
+                kind,
+                url,
+                status: matched.status,
+                headers: matched.headers,
+              });
+              return;
+            }
+          }
+        }
+      };
 
-        for (const url of [...manifestUrls].sort((a, b) => a.localeCompare(b))) {
-          await fetchResource("manifest", url);
-        }
-        for (const url of [...swScriptUrls].sort((a, b) => a.localeCompare(b))) {
-          await fetchResource("service-worker", url);
-        }
-      } finally {
-        await fetchContext.close();
+      for (const url of [...manifestUrls].sort((a, b) => a.localeCompare(b))) {
+        await fetchResource("manifest", url);
       }
+      for (const url of [...swScriptUrls].sort((a, b) => a.localeCompare(b))) {
+        await fetchResource("service-worker", url);
+      }
+
+      if (fetchContext.request !== undefined) {
+        const probeUrl = new URL(DEFAULT_ERROR_PROBE_PATH, baseUrl).href;
+        try {
+          const probeRes = await fetchContext.request.get(probeUrl, { timeout });
+          errorProbe = {
+            url: probeUrl,
+            status: probeRes.status(),
+            headers: normalizeHeaders(probeRes.headers()),
+          };
+        } catch {
+          // Omit errorProbe cleanly if the probe request fails.
+        }
+      }
+    } finally {
+      await fetchContext.close();
     }
   } finally {
     await browser.close();
@@ -593,6 +981,7 @@ export async function collectUxSnapshot(
     baseUrl,
     pages,
     pwaResources,
+    ...(errorProbe !== undefined ? { errorProbe } : {}),
   };
 }
 

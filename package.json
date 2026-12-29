@@ -1,6 +1,6 @@
 {
   "name": "red-chalk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Deterministic, agent-native verification CLI for TypeScript apps and web frontends.",
   "type": "module",
   "packageManager": "pnpm@12.31.0",
@@ -47,9 +47,13 @@
     "docs:check": "node scripts/generate-docs.ts --check"
   },
   "peerDependencies": {
+    "axe-core": ">=4.0.0",
     "playwright": ">=1.0.0"
   },
   "peerDependenciesMeta": {
+    "axe-core": {
+      "optional": true
+    },
     "playwright": {
       "optional": true
     }
@@ -57,7 +61,8 @@
   "dependencies": {
     "citty": "^0.2.2",
     "jiti": "^2.7.0",
-    "oxc-parser": "^0.165.0"
+    "oxc-parser": "^0.165.0",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

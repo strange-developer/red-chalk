@@ -12,6 +12,9 @@ Run `pnpm docs:gen` after updating any rule definition in `src/rules/`. CI verif
 | [NEST-002](#nest-002) | `arch` | `error` | Require explicit @Inject(...) when emitDecoratorMetadata is disabled |
 | [NEST-003](#nest-003) | `arch` | `warn` | Flag NestJS forwardRef() cycles and @Global() module sprawl |
 | [NEST-004](#nest-004) | `arch` | `warn` | Isolate NestJS controllers from ORM drivers and cap controller size |
+| [OPS-001](#ops-001) | `arch` | `error` | Enforce final-stage Node Dockerfile & .dockerignore hygiene |
+| [OPS-002](#ops-002) | `arch` | `warn` | Enforce Docker Compose image pinning, loopback DB ports, and CI version parity |
+| [OPS-003](#ops-003) | `arch` | `warn` | Enforce GitHub Actions timeout, lockfile, zizmor, Node parity, and release concurrency hygiene |
 | [PERF-001](#perf-001) | `static` | `warn` | Avoid expensive Intl and RegExp allocations inside loops |
 | [PERF-002](#perf-002) | `static` | `error` | Require explicit max token limits on LLM requests |
 | [PERF-003](#perf-003) | `static` | `warn` | Require cleanup and visibility guards for frontend polling intervals |
@@ -46,12 +49,17 @@ Run `pnpm docs:gen` after updating any rule definition in `src/rules/`. CI verif
 | [SEC-011](#sec-011) | `static` | `error` | Disallow weak/non-AEAD crypto ciphers and dynamic RegExp ReDoS |
 | [TEST-001](#test-001) | `static` | `error` | Disallow fixed sleeps in tests |
 | [TEST-002](#test-002) | `static` | `error` | Disallow mocked databases in integration tests |
+| [TEST-003](#test-003) | `arch` | `warn` | Enforce Vitest & Playwright test configuration hygiene |
+| [TEST-004](#test-004) | `static` | `warn` | Disallow mocked first-party APIs in Playwright E2E specs |
 | [TS-001](#ts-001) | `static` | `error` | Disallow TypeScript escape hatches |
 | [UX-001](#ux-001) | `ux` | `error` | Disallow runtime console, page, and HTTP errors |
 | [UX-002](#ux-002) | `ux` | `error` | Disallow horizontal layout overflow |
 | [UX-003](#ux-003) | `ux` | `warn` | Enforce minimum mobile touch target size |
 | [UX-004](#ux-004) | `ux` | `error` | Enforce CLS budget and explicit media dimensions |
 | [UX-005](#ux-005) | `ux` | `error` | Enforce live HTTP security headers and API cache-control |
+| [UX-006](#ux-006) | `ux` | `error` | Enforce live WCAG 2.2 A/AA accessibility and landmark/heading hygiene |
+| [UX-007](#ux-007) | `static` | `warn` | Avoid missing or blank <Suspense> fallbacks |
+| [UX-008](#ux-008) | `static` | `warn` | Require keyboard Escape dismissal and focus restoration on custom modals |
 
 <a id="nest-001"></a>
 
@@ -221,6 +229,127 @@ export class UsersController {
     return this.usersService.list();
   }
 }
+```
+
+<a id="ops-001"></a>
+
+## OPS-001 — Enforce final-stage Node Dockerfile & .dockerignore hygiene
+
+- **Tier:** `arch`
+- **Default severity:** `error`
+- **Config keys:** `tiers.arch`, `rules.OPS-001`, `ignore`
+- **Docs URL:** `docs/rules.md#ops-001`
+
+Audits final-stage Dockerfile hardening and `.dockerignore` secret hygiene: requires a non-root `USER` (or `:nonroot` base image), forbids PID-1 signal-swallowing shell/package-manager `CMD`/`ENTRYPOINT` wrappers unless guarded by `tini`/`dumb-init`, requires `HEALTHCHECK` probes to target liveness endpoints and bound `fetch(...)` with `AbortSignal.timeout`/`AbortController`, and requires `.dockerignore` to exclude `.env*`, `*.pem`, `*.key`, and `*.dump`.
+
+### Remediation
+
+Run the final container stage as a non-root USER, launch the process directly in exec form (or via tini/dumb-init) instead of shell/package-manager wrappers, point HEALTHCHECK at a liveness endpoint with AbortSignal.timeout/AbortController when using fetch, and maintain a .dockerignore excluding .env*, *.pem, *.key, and *.dump.
+
+### Bad
+
+```dockerfile
+FROM node:22-alpine
+WORKDIR /app
+COPY . .
+HEALTHCHECK CMD node -e "fetch('http://localhost:3000/ready')"
+CMD ["npm", "start"]
+```
+
+### Good
+
+```dockerfile
+FROM node:22-alpine
+WORKDIR /app
+COPY --chown=node:node dist ./dist
+USER node
+HEALTHCHECK CMD node -e "fetch('http://localhost:3000/healthz', { signal: AbortSignal.timeout(3000) }).then(r => process.exit(r.ok ? 0 : 1))"
+CMD ["node", "dist/server.js"]
+```
+
+<a id="ops-002"></a>
+
+## OPS-002 — Enforce Docker Compose image pinning, loopback DB ports, and CI version parity
+
+- **Tier:** `arch`
+- **Default severity:** `warn`
+- **Config keys:** `tiers.arch`, `rules.OPS-002`, `ignore`
+- **Docs URL:** `docs/rules.md#ops-002`
+
+Audits Docker Compose files (`docker-compose*.{yml,yaml}`, `compose*.{yml,yaml}`): flags `:latest` or untagged service images, flags database/cache (`postgres`, `postgis`, `timescaledb`, `pgvector`, `redis`, `valkey`, `mysql`, `mariadb`, `mongo`) published ports that do not explicitly bind to `127.0.0.1`/`localhost`/`::1`, and flags Postgres/Redis/Valkey `major.minor` version drift against `.github/workflows/*.{yml,yaml}` service containers.
+
+### Remediation
+
+Pin all Docker Compose service images to explicit version tags (or digests) instead of `:latest` or untagged images, bind database/cache ports explicitly to `127.0.0.1:` (or `host_ip: "127.0.0.1"`), and keep Postgres/Redis/Valkey image `major.minor` versions aligned between Compose files and `.github/workflows/*.{yml,yaml}`.
+
+### Bad
+
+```yaml
+services:
+  db:
+    image: postgres:latest
+    ports:
+      - "5432:5432"
+```
+
+### Good
+
+```yaml
+services:
+  db:
+    image: postgres:16.4-alpine
+    ports:
+      - "127.0.0.1:5432:5432"
+```
+
+<a id="ops-003"></a>
+
+## OPS-003 — Enforce GitHub Actions timeout, lockfile, zizmor, Node parity, and release concurrency hygiene
+
+- **Tier:** `arch`
+- **Default severity:** `warn`
+- **Config keys:** `tiers.arch`, `rules.OPS-003`, `ignore`
+- **Docs URL:** `docs/rules.md#ops-003`
+
+Audits `.github/workflows/*.{yml,yaml}`: requires `timeout-minutes` on every non-reusable job, requires lockfile-safe installs (`pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile`/`--immutable`, `npm ci`), flags `# zizmor: ignore` suppressions, checks literal `actions/setup-node` `node-version` parity against `.node-version`/`.nvmrc`/`package.json` `engines.node`, and requires `concurrency.cancel-in-progress: false` on release/deploy/publish workflows.
+
+### Remediation
+
+Set `timeout-minutes` on every GitHub Actions job, enforce lockfile-respecting installs (`pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile`/`--immutable`, `npm ci`), avoid `# zizmor: ignore` suppressions, keep `actions/setup-node` `node-version` aligned with `.node-version`/`.nvmrc`/`package.json` `engines.node` (or use `node-version-file`), and set `concurrency.cancel-in-progress: false` on release/deploy/publish workflows.
+
+### Bad
+
+```yaml
+name: Release
+concurrency:
+  group: release
+  cancel-in-progress: true
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: pnpm install
+```
+
+### Good
+
+```yaml
+name: Release
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm install --frozen-lockfile
 ```
 
 <a id="perf-001"></a>
@@ -1529,6 +1658,78 @@ const { rows } = await pool.query("SELECT 1 AS ok");
 expect(rows[0]?.ok).toBe(1);
 ```
 
+<a id="test-003"></a>
+
+## TEST-003 — Enforce Vitest & Playwright test configuration hygiene
+
+- **Tier:** `arch`
+- **Default severity:** `warn`
+- **Config keys:** `tiers.arch`, `rules.TEST-003`, `ignore`
+- **Docs URL:** `docs/rules.md#test-003`
+
+Audits Vitest (`vitest*.config.*`) and Playwright (`playwright*.config.*`) configs: flags `allowOnly: true` and missing mock/env cleanup (`restoreMocks: true` or `mockReset: true`, plus `unstubEnvs: true`) in Vitest (bailing cleanly on `mergeConfig(...)` and `SpreadElement` for missing-property checks), and flags missing/`false` `forbidOnly` and unconditional `trace: "on"`, `video: "on"`, or `screenshot: "on"` in Playwright.
+
+### Remediation
+
+In Vitest configs, disable `allowOnly` and enable `restoreMocks: true` (or `mockReset: true`) together with `unstubEnvs: true`. In Playwright configs, set `forbidOnly: !!process.env.CI` and avoid unconditional `trace: "on"`, `video: "on"`, or `screenshot: "on"` (use `"on-first-retry"`, `"retain-on-failure"`, or `"only-on-failure"`).
+
+### Bad
+
+```ts
+import { defineConfig } from "vitest/config";
+export default defineConfig({
+  test: {
+    allowOnly: true,
+  },
+});
+```
+
+### Good
+
+```ts
+import { defineConfig } from "vitest/config";
+export default defineConfig({
+  test: {
+    restoreMocks: true,
+    unstubEnvs: true,
+  },
+});
+```
+
+<a id="test-004"></a>
+
+## TEST-004 — Disallow mocked first-party APIs in Playwright E2E specs
+
+- **Tier:** `static`
+- **Default severity:** `warn`
+- **Config keys:** `ux.apiPathPrefix`, `tiers.static`, `rules.TEST-004`, `ignore`
+- **Docs URL:** `docs/rules.md#test-004`
+
+Flags Playwright E2E tests that stub first-party API routes (matching `ux.apiPathPrefix`, default `"/api/"`) with 2xx `route.fulfill(...)` responses without `route.fetch()`/`route.continue()` — either on mutation routes (`POST`/`PUT`/`PATCH`/`DELETE` or `201`/`204`) or across `>= 2` mocked first-party API routes in the same spec file. Allows 4xx/5xx fault injection, `route.fetch()`/`route.continue()` passthroughs, and third-party external API mocks.
+
+### Remediation
+
+Run Playwright E2E tests against your real first-party backend instead of stubbing 2xx API responses with `page.route`/`context.route`. Reserve `route.fulfill(...)` on first-party APIs for fault-injection/error testing (4xx/5xx) or third-party external APIs, or use `route.fetch()`/`route.continue()` to observe real responses.
+
+### Bad
+
+```ts
+await page.route("**/api/orders", async (route) => {
+  if (route.request().method() === "POST") {
+    await route.fulfill({ status: 201, json: { id: 'order-1' } });
+  }
+});
+```
+
+### Good
+
+```ts
+// Fault-injection (5xx) and real backend passthrough are allowed:
+await page.route("**/api/orders", (route) =>
+  route.fulfill({ status: 500, json: { error: "boom" } }),
+);
+```
+
 <a id="ts-001"></a>
 
 ## TS-001 — Disallow TypeScript escape hatches
@@ -1700,18 +1901,19 @@ Keep Cumulative Layout Shift (CLS) at or below `ux.maxCls` (default 0.1) and giv
 - **Config keys:** `tiers.ux`, `rules.UX-005`, `ux.baseUrl`, `ux.routes`, `ux.viewports`, `ux.apiPathPrefix`, `security.requireCsp`, `security.allowUnsafeInlineScript`, `security.requireHsts`
 - **Docs URL:** `docs/rules.md#ux-005`
 
-Verifies live document security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options` or CSP `frame-ancestors`, `Referrer-Policy`, HSTS on HTTPS or `security.requireHsts`, strict CSP with effective `script-src` checks) and ensures observed `ux.apiPathPrefix` `< 400` responses set `Cache-Control: no-store` without `public` (RFC 9111).
+Verifies live document security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options` or CSP `frame-ancestors`, `Referrer-Policy`, HSTS on HTTPS or `security.requireHsts`, strict CSP with effective `script-src` checks, per-request CSP nonce rotation across dual-viewport navigations, and absence of leaked `x-nonce` response headers), checks that 404 error probe responses preserve core security headers, and ensures observed `ux.apiPathPrefix` `< 400` responses set `Cache-Control: no-store` without `public` (RFC 9111).
 
 ### Remediation
 
-Send `X-Content-Type-Options: nosniff`, clickjacking protection (`X-Frame-Options` or CSP `frame-ancestors`), a safe `Referrer-Policy`, HSTS on HTTPS origins, a strict CSP (`default-src`, `object-src 'none'`, no `'unsafe-inline'`/`'unsafe-eval'` on effective `script-src`), and `Cache-Control: no-store` (without `public`) on API responses.
+Send `X-Content-Type-Options: nosniff`, clickjacking protection (`X-Frame-Options` or CSP `frame-ancestors`), a safe `Referrer-Policy`, HSTS on HTTPS origins, a strict CSP (`default-src`, `object-src 'none'`, no `'unsafe-inline'`/`'unsafe-eval'` on effective `script-src`, fresh per-request CSP nonces with no `x-nonce` response header leak), matching core security headers on 404 error responses, and `Cache-Control: no-store` (without `public`) on API responses.
 
 ### Bad
 
 ```http
 HTTP/1.1 200 OK
-Content-Security-Policy: default-src 'self' 'unsafe-inline' 'unsafe-eval'
-# Missing X-Content-Type-Options, Referrer-Policy, and API Cache-Control: no-store
+Content-Security-Policy: default-src 'self' 'unsafe-inline' 'unsafe-eval'; script-src 'nonce-static-123'
+x-nonce: static-123
+# Missing X-Content-Type-Options, Referrer-Policy, 404 error headers, and API Cache-Control: no-store
 ```
 
 ### Good
@@ -1721,7 +1923,140 @@ HTTP/1.1 200 OK
 X-Content-Type-Options: nosniff
 Referrer-Policy: strict-origin-when-cross-origin
 Strict-Transport-Security: max-age=31536000; includeSubDomains
-Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'
-# On /api/* responses:
+Content-Security-Policy: default-src 'self'; script-src 'self' 'nonce-<fresh-per-request>'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'
+# Same core security headers on 404 error responses, no x-nonce response header, and on /api/* responses:
 Cache-Control: no-store
+```
+
+<a id="ux-006"></a>
+
+## UX-006 — Enforce live WCAG 2.2 A/AA accessibility and landmark/heading hygiene
+
+- **Tier:** `ux`
+- **Default severity:** `error`
+- **Config keys:** `tiers.ux`, `rules.UX-006`, `ux.baseUrl`, `ux.routes`, `ux.viewports`
+- **Docs URL:** `docs/rules.md#ux-006`
+
+Audits live rendered pages for deterministic accessibility hygiene (`<html lang>`, visible `<main>` landmark, at most one visible `<h1>`, and accessible names on interactive controls) and reports WCAG 2.2 A/AA `axe-core` violations when `axe-core` is installed.
+
+### Remediation
+
+Set `<html lang="en">` (or the appropriate BCP 47 tag), wrap primary page content in a single visible `<main>` landmark, render at most one visible `<h1>` heading per page, give every interactive control an accessible name (`textContent`, `aria-label`, `aria-labelledby`, or associated `<label>`), and resolve any WCAG 2.2 A/AA `axe-core` violations.
+
+### Bad
+
+```html
+<html>
+  <body>
+    <h1>Dashboard</h1>
+    <h1>Secondary Banner</h1>
+    <button><svg viewBox="0 0 24 24"></svg></button>
+  </body>
+</html>
+```
+
+### Good
+
+```html
+<html lang="en">
+  <body>
+    <main>
+      <h1>Dashboard</h1>
+      <button aria-label="Close dialog"><svg aria-hidden="true" viewBox="0 0 24 24"></svg></button>
+    </main>
+  </body>
+</html>
+```
+
+<a id="ux-007"></a>
+
+## UX-007 — Avoid missing or blank <Suspense> fallbacks
+
+- **Tier:** `static`
+- **Default severity:** `warn`
+- **Config keys:** `tiers.static`, `rules.UX-007`, `ignore`
+- **Docs URL:** `docs/rules.md#ux-007`
+
+Flags `<Suspense>` boundaries missing a `fallback` prop or using a blank fallback (`null`, `undefined`, `false`, `""`, `<></>`, `<Fragment />`) around UI content on page, layout, or exported component boundaries while exempting headless `null`-returning hook readers (such as Next.js `useSearchParams()` wrappers).
+
+### Remediation
+
+Pass a meaningful loading UI (such as a skeleton, spinner, or layout placeholder) to `<Suspense fallback={...}>` so users do not see a blank flash while async content streams in. Reserve `fallback={null}` strictly for headless `null`-returning hook readers (such as Next.js `useSearchParams()` wrappers).
+
+### Bad
+
+```tsx
+import { Suspense } from 'react';
+
+export default function DashboardPage() {
+  return (
+    <Suspense fallback={null}>
+      <DashboardContent />
+    </Suspense>
+  );
+}
+```
+
+### Good
+
+```tsx
+import { Suspense } from 'react';
+
+export default function DashboardPage() {
+  return (
+    <Suspense fallback={<DashboardSkeleton />}>
+      <DashboardContent />
+    </Suspense>
+  );
+}
+```
+
+<a id="ux-008"></a>
+
+## UX-008 — Require keyboard Escape dismissal and focus restoration on custom modals
+
+- **Tier:** `static`
+- **Default severity:** `warn`
+- **Config keys:** `tiers.static`, `rules.UX-008`, `ignore`
+- **Docs URL:** `docs/rules.md#ux-008`
+
+Flags custom non-`<dialog>` modal elements (`role="dialog"` or `aria-modal="true"`) whose enclosing component lacks keyboard `Escape` dismissal or focus management/restoration. Native `<dialog>` elements and managed modal primitives (Radix, Headless UI, Ariakit, React Aria, MUI, Chakra) are exempt.
+
+### Remediation
+
+Prefer the native HTML `<dialog>` element with `.showModal()` (which handles `Escape` dismissal via the `cancel` event and focus management natively), or add both keyboard `Escape` dismissal (`onKeyDown` / `keydown` listener) and focus management/restoration (`document.activeElement` + `.focus()` on close, or a focus trap) to custom `role="dialog"` / `aria-modal="true"` modals.
+
+### Bad
+
+```tsx
+export function ConfirmModal({ open, onClose }: Props) {
+  if (!open) return null;
+  return (
+    <div role="dialog" aria-modal="true">
+      <p>Confirm action?</p>
+      <button onClick={onClose}>Close</button>
+    </div>
+  );
+}
+```
+
+### Good
+
+```tsx
+export function ConfirmModal({ open, onClose }: Props) {
+  useEffect(() => {
+    if (!open) return;
+    const previousFocus = document.activeElement as HTMLElement | null;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      previousFocus?.focus();
+    };
+  }, [open, onClose]);
+  if (!open) return null;
+  return <div role="dialog" aria-modal="true" autoFocus>...</div>;
+}
 ```

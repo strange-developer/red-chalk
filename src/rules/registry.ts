@@ -7,11 +7,15 @@ import { nestBootstrapInvariantsRule } from "./arch/nest-bootstrap-invariants.ts
 import { nestControllerOrmIsolationRule } from "./arch/nest-controller-orm-isolation.ts";
 import { nestExplicitInjectRule } from "./arch/nest-explicit-inject.ts";
 import { nestForwardRefAndGlobalRule } from "./arch/nest-forward-ref-and-global.ts";
+import { opsComposeHygieneRule } from "./arch/ops-compose-hygiene.ts";
+import { opsDockerfileHygieneRule } from "./arch/ops-dockerfile-hygiene.ts";
+import { opsGithubActionsHygieneRule } from "./arch/ops-github-actions-hygiene.ts";
 import { pgFkAndRedundantIndexesRule } from "./arch/pg-fk-and-redundant-indexes.ts";
 import { pgRlsCoverageRule } from "./arch/pg-rls-coverage.ts";
 import { pgRlsPredicateSafetyRule } from "./arch/pg-rls-predicate-safety.ts";
 import { pgSecurityDefinerRule } from "./arch/pg-security-definer.ts";
 import { pwaManifestAndIconsRule } from "./arch/pwa-manifest-and-icons.ts";
+import { testConfigHygieneRule } from "./arch/test-config-hygiene.ts";
 import { perfBlockingSyncIoRule } from "./static/perf-blocking-sync-io.ts";
 import { perfCallStackSpreadRule } from "./static/perf-call-stack-spread.ts";
 import { perfLlmMaxTokensRule } from "./static/perf-llm-max-tokens.ts";
@@ -38,15 +42,19 @@ import { secSecretScannerGuardRule } from "./static/sec-secret-scanner-guard.ts"
 import { secServerCookieFlagsRule } from "./static/sec-server-cookie-flags.ts";
 import { secStrictZodRequestsRule } from "./static/sec-strict-zod-requests.ts";
 import { secTimingSafeCompareRule } from "./static/sec-timing-safe-compare.ts";
+import { testNoMockedApiE2eRule } from "./static/test-no-mocked-api-e2e.ts";
 import { testNoMockedDbIntegrationRule } from "./static/test-no-mocked-db-integration.ts";
 import { testNoSleepRule } from "./static/test-no-sleep.ts";
 import { tsNoEscapeHatchesRule } from "./static/ts-no-escape-hatches.ts";
+import { uxCustomModalA11yRule } from "./static/ux-custom-modal-a11y.ts";
+import { uxSuspenseFallbackRule } from "./static/ux-suspense-fallback.ts";
 import { pwaLiveHeadersAndCacheRule } from "./ux/pwa-live-headers-and-cache.ts";
 import { uxClsAndMediaDimensionsRule } from "./ux/ux-cls-and-media-dimensions.ts";
 import { uxMobileTouchTargetsRule } from "./ux/ux-mobile-touch-targets.ts";
 import { uxNoHorizontalOverflowRule } from "./ux/ux-no-horizontal-overflow.ts";
 import { uxNoRuntimeErrorsRule } from "./ux/ux-no-runtime-errors.ts";
 import { uxSecurityHeadersRule } from "./ux/ux-security-headers.ts";
+import { uxWcagA11yRule } from "./ux/ux-wcag-a11y.ts";
 
 export { formatRuleDocsUrl };
 
@@ -55,6 +63,9 @@ export const RULE_REGISTRY: readonly Rule[] = [
   nestExplicitInjectRule,
   nestForwardRefAndGlobalRule,
   nestControllerOrmIsolationRule,
+  opsDockerfileHygieneRule,
+  opsComposeHygieneRule,
+  opsGithubActionsHygieneRule,
   perfLoopAllocationsRule,
   perfLlmMaxTokensRule,
   perfUnguardedPollingRule,
@@ -89,12 +100,17 @@ export const RULE_REGISTRY: readonly Rule[] = [
   secCryptoAndRedosRule,
   testNoSleepRule,
   testNoMockedDbIntegrationRule,
+  testConfigHygieneRule,
+  testNoMockedApiE2eRule,
   tsNoEscapeHatchesRule,
   uxNoRuntimeErrorsRule,
   uxNoHorizontalOverflowRule,
   uxMobileTouchTargetsRule,
   uxClsAndMediaDimensionsRule,
   uxSecurityHeadersRule,
+  uxWcagA11yRule,
+  uxSuspenseFallbackRule,
+  uxCustomModalA11yRule,
 ];
 
 export function getRuleByCode(code: string): Rule | undefined {

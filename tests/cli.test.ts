@@ -117,10 +117,10 @@ describe("red-chalk CLI and docs sync", () => {
     const parsed = JSON.parse(json.stdout) as {
       rules: Array<{ code: string; tier: string; docsUrl: string }>;
     };
-    expect(parsed.rules).toHaveLength(44);
-    expect(parsed.rules.filter((r) => r.tier === "static")).toHaveLength(29);
-    expect(parsed.rules.filter((r) => r.tier === "arch")).toHaveLength(9);
-    expect(parsed.rules.filter((r) => r.tier === "ux")).toHaveLength(6);
+    expect(parsed.rules).toHaveLength(52);
+    expect(parsed.rules.filter((r) => r.tier === "static")).toHaveLength(32);
+    expect(parsed.rules.filter((r) => r.tier === "arch")).toHaveLength(13);
+    expect(parsed.rules.filter((r) => r.tier === "ux")).toHaveLength(7);
 
     const ts001 = parsed.rules.find((r) => r.code === "TS-001");
     expect(ts001?.tier).toBe("static");
@@ -507,7 +507,7 @@ describe("red-chalk CLI and docs sync", () => {
     expect(actual).toContain("| [TS-001](#ts-001) | `static` | `error` |");
     expect(actual).toContain("```sql");
     expect(actual).toContain("```json");
-    expect(RULE_REGISTRY).toHaveLength(44);
+    expect(RULE_REGISTRY).toHaveLength(52);
     for (const rule of RULE_REGISTRY) {
       expect(actual).toContain(`<a id="${rule.code.toLowerCase()}"></a>`);
     }
