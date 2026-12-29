@@ -56,7 +56,8 @@
   },
   "dependencies": {
     "citty": "^0.2.2",
-    "jiti": "^2.7.0"
+    "jiti": "^2.7.0",
+    "oxc-parser": "^0.165.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

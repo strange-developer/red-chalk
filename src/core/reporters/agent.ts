@@ -1,4 +1,9 @@
-import type { CheckResult, RuleMeta, Violation } from "../types.ts";
+import type {
+  CheckResult,
+  RuleMeta,
+  StatsSummary,
+  Violation,
+} from "../types.ts";
 
 function formatLocation(violation: Violation): string {
   return violation.line === undefined
@@ -46,4 +51,26 @@ export function formatAgentRulesList(rules: readonly RuleMeta[]): string {
         `[${rule.code}] (tier: ${rule.tier}, severity: ${rule.defaultSeverity}) ${rule.description}`,
     )
     .join("\n");
+}
+
+function formatPassRatePercent(passRate: number): string {
+  return `${(passRate * 100).toFixed(1)}%`;
+}
+
+export function formatAgentStatsSummary(summary: StatsSummary): string {
+  const projectsLabel =
+    summary.projects.length > 0 ? summary.projects.join(", ") : "none";
+  const header = `[STATS] red-chalk — runs: ${summary.totalRuns} (pass: ${summary.passedRuns}, fail: ${summary.failedRuns}, passRate: ${formatPassRatePercent(summary.passRate)}, avgDuration: ${summary.avgDurationMs}ms, projects: ${projectsLabel})`;
+
+  if (summary.rules.length === 0) {
+    return `${header}\nNo rule stats recorded.`;
+  }
+
+  const lines = [header];
+  for (const rule of summary.rules) {
+    lines.push(
+      `[${rule.code}] runs=${rule.runs} hits=${rule.hits} errors=${rule.errors} warnings=${rule.warnings} disabled=${rule.timesDisabled} avgMs=${rule.avgDurationMs}`,
+    );
+  }
+  return lines.join("\n");
 }

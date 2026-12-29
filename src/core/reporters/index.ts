@@ -1,7 +1,24 @@
-import type { CheckResult, OutputFormat, RuleMeta } from "../types.ts";
-import { formatAgentCheckResult, formatAgentRulesList } from "./agent.ts";
-import { formatHumanCheckResult, formatHumanRulesList } from "./human.ts";
-import { formatJsonCheckResult, formatJsonRulesList } from "./json.ts";
+import type {
+  CheckResult,
+  OutputFormat,
+  RuleMeta,
+  StatsSummary,
+} from "../types.ts";
+import {
+  formatAgentCheckResult,
+  formatAgentRulesList,
+  formatAgentStatsSummary,
+} from "./agent.ts";
+import {
+  formatHumanCheckResult,
+  formatHumanRulesList,
+  formatHumanStatsSummary,
+} from "./human.ts";
+import {
+  formatJsonCheckResult,
+  formatJsonRulesList,
+  formatJsonStatsSummary,
+} from "./json.ts";
 
 export function formatCheckResult(
   result: CheckResult,
@@ -32,6 +49,24 @@ export function formatRulesList(
       return formatHumanRulesList(rules);
     case "json":
       return formatJsonRulesList(rules);
+    default: {
+      const _exhaustive: never = format;
+      return String(_exhaustive);
+    }
+  }
+}
+
+export function formatStatsSummary(
+  summary: StatsSummary,
+  format: OutputFormat,
+): string {
+  switch (format) {
+    case "agent":
+      return formatAgentStatsSummary(summary);
+    case "human":
+      return formatHumanStatsSummary(summary);
+    case "json":
+      return formatJsonStatsSummary(summary);
     default: {
       const _exhaustive: never = format;
       return String(_exhaustive);

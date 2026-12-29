@@ -4,6 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { createJiti } from "jiti";
 import { RULE_REGISTRY } from "../rules/registry.ts";
+import { AstCache, attachAstCache } from "./ast.ts";
 import { RedChalkError } from "./errors.ts";
 import { getChangedFiles } from "./git.ts";
 import type {
@@ -11,10 +12,17 @@ import type {
   ResolvedRedChalkConfig,
   Rule,
   RuleContext,
+  RuleStatsEntry,
   Severity,
   TierSelection,
+  UxRunSnapshot,
   Violation,
 } from "./types.ts";
+import {
+  collectUxSnapshot,
+  validateUxBaseUrl,
+  type PlaywrightLoader,
+} from "./ux-session.ts";
 
 const LOCAL_RULE_EXTENSIONS = new Set([".ts", ".js", ".mjs", ".mts"]);
 const DECLARATION_FILE_PATTERN = /\.d\.(ts|mts)$/;
@@ -53,6 +61,8 @@ function isRuleLike(value: unknown): value is Rule {
     !Array.isArray(examples) &&
     typeof (examples as Record<string, unknown>)["bad"] === "string" &&
     typeof (examples as Record<string, unknown>)["good"] === "string" &&
+    ((examples as Record<string, unknown>)["lang"] === undefined ||
+      typeof (examples as Record<string, unknown>)["lang"] === "string") &&
     typeof candidate["docsUrl"] === "string" &&
     typeof candidate["run"] === "function"
   );
@@ -223,18 +233,38 @@ function compareViolations(a: Violation, b: Violation): number {
   return a.message.localeCompare(b.message);
 }
 
+function roundMs(ms: number): number {
+  if (!Number.isFinite(ms) || ms <= 0) {
+    return 0;
+  }
+  return Math.round(ms * 100) / 100;
+}
+
+export interface RunMetrics {
+  readonly durationMs: number;
+  readonly disabledRules: readonly string[];
+  readonly byRule: Readonly<Record<string, RuleStatsEntry>>;
+}
+
 export interface RunChecksOptions {
   readonly tier: TierSelection;
   readonly config: ResolvedRedChalkConfig;
   readonly cwd: string;
   readonly changedOnly: boolean;
+  readonly playwrightLoader?: PlaywrightLoader;
+  readonly onMetrics?: (metrics: RunMetrics) => void;
 }
 
 export async function runChecks(options: RunChecksOptions): Promise<CheckResult> {
-  const { tier, config, cwd, changedOnly } = options;
+  const { tier, config, cwd, changedOnly, playwrightLoader, onMetrics } =
+    options;
+  const runStart = onMetrics !== undefined ? performance.now() : 0;
   const allRules = await resolveAllRules(config, cwd);
 
+  const skipUxForAll = tier === "all" && config.ux.baseUrl === undefined;
   const selected: Array<{ rule: Rule; severity: Severity }> = [];
+  const disabledRules: string[] = [];
+
   for (const rule of allRules) {
     if (tier !== "all" && rule.tier !== tier) {
       continue;
@@ -242,8 +272,15 @@ export async function runChecks(options: RunChecksOptions): Promise<CheckResult>
     if (!config.tiers[rule.tier]) {
       continue;
     }
+    // When running `--tier all` without `ux.baseUrl`, filter `ux` rules out BEFORE
+    // execution so `rulesRun` and `disabledRules` reflect only eligible rules and
+    // backend repositories do not require Playwright.
+    if (skipUxForAll && rule.tier === "ux") {
+      continue;
+    }
     const override = config.rules[rule.code];
     if (override === "off") {
+      disabledRules.push(rule.code);
       continue;
     }
     selected.push({
@@ -252,21 +289,72 @@ export async function runChecks(options: RunChecksOptions): Promise<CheckResult>
     });
   }
 
-  if (tier === "ux" || selected.some((item) => item.rule.tier === "ux")) {
-    ensurePlaywrightAvailable(cwd);
+  const hasSelectedUxRules = selected.some((item) => item.rule.tier === "ux");
+
+  if (tier === "ux") {
+    if (playwrightLoader === undefined) {
+      ensurePlaywrightAvailable(cwd);
+    }
+    if (selected.length > 0) {
+      validateUxBaseUrl(config.ux.baseUrl);
+    }
+  } else if (hasSelectedUxRules) {
+    if (playwrightLoader === undefined) {
+      ensurePlaywrightAvailable(cwd);
+    }
+    validateUxBaseUrl(config.ux.baseUrl);
   }
 
+  let uxSnapshot: UxRunSnapshot | undefined;
+  if (hasSelectedUxRules) {
+    uxSnapshot = await collectUxSnapshot({
+      cwd,
+      config,
+      ...(playwrightLoader !== undefined ? { playwrightLoader } : {}),
+    });
+  }
+
+  const astCache = new AstCache();
   const changedFiles = changedOnly ? getChangedFiles(cwd) : undefined;
   const violations: Violation[] = [];
+  const byRuleEntries: Array<[string, RuleStatsEntry]> = [];
 
   for (const { rule, severity } of selected) {
-    const context: RuleContext =
-      changedFiles === undefined
-        ? { cwd, config, changedOnly, severity }
-        : { cwd, config, changedOnly, changedFiles, severity };
+    const context: RuleContext = {
+      cwd,
+      config,
+      changedOnly,
+      severity,
+      ...(changedFiles !== undefined ? { changedFiles } : {}),
+      ...(uxSnapshot !== undefined ? { uxSnapshot } : {}),
+    };
+    attachAstCache(context, astCache);
+
+    const ruleStart = onMetrics !== undefined ? performance.now() : 0;
     const ruleViolations = await rule.run(context);
+    const ruleDurationMs =
+      onMetrics !== undefined ? roundMs(performance.now() - ruleStart) : 0;
+
+    let ruleErrors = 0;
+    let ruleWarnings = 0;
     for (const violation of ruleViolations) {
       violations.push({ ...violation, severity });
+      if (severity === "error") {
+        ruleErrors += 1;
+      } else {
+        ruleWarnings += 1;
+      }
+    }
+
+    if (onMetrics !== undefined) {
+      byRuleEntries.push([
+        rule.code,
+        {
+          errors: ruleErrors,
+          warnings: ruleWarnings,
+          durationMs: ruleDurationMs,
+        },
+      ]);
     }
   }
 
@@ -280,6 +368,16 @@ export async function runChecks(options: RunChecksOptions): Promise<CheckResult>
     } else {
       warningCount += 1;
     }
+  }
+
+  if (onMetrics !== undefined) {
+    onMetrics({
+      durationMs: roundMs(performance.now() - runStart),
+      disabledRules: disabledRules.sort((a, b) => a.localeCompare(b)),
+      byRule: Object.fromEntries(
+        byRuleEntries.sort(([a], [b]) => a.localeCompare(b)),
+      ),
+    });
   }
 
   return {

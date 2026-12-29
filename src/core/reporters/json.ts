@@ -1,4 +1,4 @@
-import type { CheckResult, RuleMeta } from "../types.ts";
+import type { CheckResult, RuleMeta, StatsSummary } from "../types.ts";
 
 export function formatJsonCheckResult(result: CheckResult): string {
   return JSON.stringify(result, null, 2);
@@ -17,4 +17,8 @@ export function formatJsonRulesList(rules: readonly RuleMeta[]): string {
     docsUrl: rule.docsUrl,
   }));
   return JSON.stringify({ rules: serializable }, null, 2);
+}
+
+export function formatJsonStatsSummary(summary: StatsSummary): string {
+  return JSON.stringify(summary, null, 2);
 }
