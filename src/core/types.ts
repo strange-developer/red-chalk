@@ -63,6 +63,7 @@ export interface NestjsConfig {
   readonly requireGlobalAuthGuard?: boolean;
   readonly customValidationDecorators?: readonly string[];
   readonly customValidationProviders?: readonly string[];
+  readonly customValidationFunctions?: readonly string[];
   readonly customAuthGuards?: readonly string[];
   readonly publicDecorators?: readonly string[];
   readonly publicControllers?: readonly string[];

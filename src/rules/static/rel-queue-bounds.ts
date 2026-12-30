@@ -440,6 +440,28 @@ function buildErrorListenerIndex(parsed: ParsedFile): ErrorListenerIndex {
     set.add(to);
   };
 
+  const IMPORTED_ERROR_HELPER_PATTERN =
+    /(?:attach|bind|register|add|wire|setup|with)[A-Za-z0-9_]*Error(?:Listener|Handler)s?$/i;
+
+  const arrayContainerByNode = new Map<AstNode, string>();
+
+  const registerArrayElements = (containerKey: string, initNode: unknown): void => {
+    const unwrapped = unwrapExpression(initNode);
+    if (unwrapped === undefined || unwrapped.type !== "ArrayExpression") {
+      return;
+    }
+    const elements = unwrapped["elements"];
+    if (!Array.isArray(elements)) {
+      return;
+    }
+    for (const el of elements) {
+      const elExpr = unwrapExpression(el);
+      if (elExpr !== undefined) {
+        arrayContainerByNode.set(elExpr, containerKey);
+      }
+    }
+  };
+
   walkAst(parsed.program, {
     enter(node, ancestors) {
       if (node.type === "CallExpression") {
@@ -454,8 +476,32 @@ function buildErrorListenerIndex(parsed: ParsedFile): ErrorListenerIndex {
           }
         }
 
+        // Recognize `this.workers.forEach((w) => ...)` / `.map((w) => ...)` aliasing elements to container
+        const calleeExpr = unwrapExpression(node["callee"]);
+        if (calleeExpr !== undefined && calleeExpr.type === "MemberExpression") {
+          const method = getPropertyName(calleeExpr["property"]);
+          if (method === "forEach" || method === "map") {
+            const objChain = getMemberChain(calleeExpr["object"]);
+            const callArgs = node["arguments"];
+            const cb = Array.isArray(callArgs) ? unwrapExpression(callArgs[0]) : undefined;
+            if (objChain !== undefined && objChain.length > 0 && cb !== undefined && isFunctionNode(cb)) {
+              const cbParams = cb["params"];
+              if (Array.isArray(cbParams) && cbParams.length > 0) {
+                const paramName = getParamIdentifierName(cbParams[0]);
+                if (paramName !== undefined) {
+                  addAlias(objChain.join("."), paramName);
+                }
+              }
+            }
+          }
+        }
+
         const calleeChain = getMemberChain(node["callee"]);
         const calleeKey = calleeChain !== undefined ? calleeChain.join(".") : undefined;
+        const calleeLeaf =
+          calleeChain !== undefined && calleeChain.length > 0
+            ? calleeChain[calleeChain.length - 1]
+            : undefined;
         if (calleeKey !== undefined) {
           const helperIndices = helperParamIndices.get(calleeKey);
           const args = node["arguments"];
@@ -470,6 +516,20 @@ function buildErrorListenerIndex(parsed: ParsedFile): ErrorListenerIndex {
                 }
               }
             }
+          } else if (
+            calleeLeaf !== undefined &&
+            IMPORTED_ERROR_HELPER_PATTERN.test(calleeLeaf) &&
+            Array.isArray(args) &&
+            args.length > 0
+          ) {
+            const firstArg = unwrapExpression(args[0]);
+            if (firstArg !== undefined) {
+              nodesWithErrorListener.add(firstArg);
+              const argChain = getMemberChain(firstArg);
+              if (argChain !== undefined && argChain.length > 0) {
+                targetsWithErrorListener.add(argChain.join("."));
+              }
+            }
           }
 
           let list = callsByFnName.get(calleeKey);
@@ -482,16 +542,31 @@ function buildErrorListenerIndex(parsed: ParsedFile): ErrorListenerIndex {
             bindingKey: extractBindingKey(node, ancestors),
           });
         }
+      } else if (node.type === "ForOfStatement") {
+        const rightChain = getMemberChain(node["right"]);
+        if (rightChain !== undefined && rightChain.length > 0) {
+          const left = node["left"];
+          let loopVarName: string | undefined;
+          if (isAstNode(left) && left.type === "VariableDeclaration") {
+            const decls = left["declarations"];
+            if (Array.isArray(decls) && decls.length > 0 && isAstNode(decls[0])) {
+              loopVarName = getParamIdentifierName(decls[0]["id"]);
+            }
+          } else if (isAstNode(left)) {
+            loopVarName = getParamIdentifierName(left);
+          }
+          if (loopVarName !== undefined) {
+            addAlias(rightChain.join("."), loopVarName);
+          }
+        }
       } else if (node.type === "AssignmentExpression") {
         const leftChain = getMemberChain(node["left"]);
         const rightChain = getMemberChain(node["right"]);
-        if (
-          leftChain !== undefined &&
-          leftChain.length > 0 &&
-          rightChain !== undefined &&
-          rightChain.length > 0
-        ) {
-          addAlias(rightChain.join("."), leftChain.join("."));
+        if (leftChain !== undefined && leftChain.length > 0) {
+          registerArrayElements(leftChain.join("."), node["right"]);
+          if (rightChain !== undefined && rightChain.length > 0) {
+            addAlias(rightChain.join("."), leftChain.join("."));
+          }
         }
       } else if (node.type === "VariableDeclarator") {
         const id = node["id"];
@@ -499,11 +574,12 @@ function buildErrorListenerIndex(parsed: ParsedFile): ErrorListenerIndex {
         if (
           isAstNode(id) &&
           id.type === "Identifier" &&
-          typeof id["name"] === "string" &&
-          rightChain !== undefined &&
-          rightChain.length > 0
+          typeof id["name"] === "string"
         ) {
-          addAlias(rightChain.join("."), id["name"]);
+          registerArrayElements(id["name"], node["init"]);
+          if (rightChain !== undefined && rightChain.length > 0) {
+            addAlias(rightChain.join("."), id["name"]);
+          }
         }
       } else if (node.type === "ReturnStatement") {
         const argChain = getMemberChain(node["argument"]);
@@ -549,6 +625,10 @@ function buildErrorListenerIndex(parsed: ParsedFile): ErrorListenerIndex {
   return {
     hasErrorListener(ctorNode: AstNode, ancestors: readonly AstNode[]): boolean {
       if (nodesWithErrorListener.has(ctorNode)) {
+        return true;
+      }
+      const arrayContainer = arrayContainerByNode.get(ctorNode);
+      if (arrayContainer !== undefined && targetHasErrorListener(arrayContainer)) {
         return true;
       }
       const bindingKey = extractBindingKey(ctorNode, ancestors);

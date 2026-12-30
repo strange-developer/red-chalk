@@ -288,8 +288,36 @@ function getEnclosingFunctionName(
   return undefined;
 }
 
+function collectTopLevelCalledFunctionNames(parsed: ParsedFile): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const stmt of parsed.program.body) {
+    if (!isAstNode(stmt)) {
+      continue;
+    }
+    walkAst(stmt, {
+      enter(node) {
+        if (isFunctionNode(node)) {
+          return false;
+        }
+        if (node.type === "CallExpression") {
+          const callee = unwrapExpression(node["callee"]);
+          if (
+            callee !== undefined &&
+            callee.type === "Identifier" &&
+            typeof callee["name"] === "string"
+          ) {
+            names.add(callee["name"]);
+          }
+        }
+      },
+    });
+  }
+  return names;
+}
+
 function getBlockingContextReason(
   ancestors: readonly AstNode[],
+  topLevelCalledFns: ReadonlySet<string>,
 ): string | undefined {
   let hasEnclosingFunction = false;
   let inAsync = false;
@@ -297,6 +325,7 @@ function getBlockingContextReason(
   let inLoopInsideFunction = false;
   let inNestRuntimeMethod = false;
   let sawNamedFunction = false;
+  let isCalledAtModuleStartup = false;
 
   for (let i = ancestors.length - 1; i >= 0; i -= 1) {
     const anc = ancestors[i];
@@ -353,6 +382,9 @@ function getBlockingContextReason(
           if (!sawNamedFunction && EXPLICIT_SYNC_FN_PATTERN.test(fnName)) {
             return undefined;
           }
+          if (topLevelCalledFns.has(fnName)) {
+            isCalledAtModuleStartup = true;
+          }
           sawNamedFunction = true;
         }
       }
@@ -373,6 +405,9 @@ function getBlockingContextReason(
     return "inside a `@Controller`/`@Injectable` method";
   }
   if (inLoopInsideFunction) {
+    if (isCalledAtModuleStartup) {
+      return undefined;
+    }
     return "inside a loop";
   }
   return undefined;
@@ -409,6 +444,7 @@ function checkParsedFile(
     return [];
   }
 
+  const topLevelCalledFns = collectTopLevelCalledFunctionNames(parsed);
   const violations: Violation[] = [];
 
   walkAst(parsed.program, {
@@ -420,7 +456,7 @@ function checkParsedFile(
       if (matched === undefined) {
         return;
       }
-      const contextReason = getBlockingContextReason(ancestors);
+      const contextReason = getBlockingContextReason(ancestors, topLevelCalledFns);
       if (contextReason === undefined) {
         return;
       }

@@ -147,6 +147,12 @@ function isNestGlobalDecorator(
   return false;
 }
 
+function getFileBasenameStem(relPath: string): string {
+  const base = path.posix.basename(relPath).toLowerCase();
+  const withoutExt = base.replace(/\.(?:[cm]?[tj]sx?)$/, "");
+  return withoutExt.replace(/\.module$/, "");
+}
+
 function isPathAllowedForGlobal(
   relPath: string,
   allowedPaths: readonly string[],
@@ -157,6 +163,7 @@ function isPathAllowedForGlobal(
     dirPart === "."
       ? []
       : dirPart.split("/").filter((segment) => segment.length > 0);
+  const fileStem = getFileBasenameStem(normalizedRel);
 
   for (const rawEntry of allowedPaths) {
     const entry = toPosixPath(rawEntry.trim()).replace(/^\/+|\/+$/g, "");
@@ -164,7 +171,11 @@ function isPathAllowedForGlobal(
       continue;
     }
     if (!entry.includes("/")) {
-      if (dirSegments.includes(entry)) {
+      const lowerEntry = entry.toLowerCase();
+      if (
+        dirSegments.some((segment) => segment.toLowerCase() === lowerEntry) ||
+        fileStem === lowerEntry
+      ) {
         return true;
       }
       continue;

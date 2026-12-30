@@ -631,6 +631,7 @@ function validateNestjs(raw: unknown, configPath: string): NestjsConfig {
       "requireGlobalAuthGuard",
       "customValidationDecorators",
       "customValidationProviders",
+      "customValidationFunctions",
       "customAuthGuards",
       "publicDecorators",
       "publicControllers",
@@ -660,6 +661,12 @@ function validateNestjs(raw: unknown, configPath: string): NestjsConfig {
   const customValidationProviders = readOptionalStringArray(
     raw,
     "customValidationProviders",
+    "nestjs",
+    configPath,
+  );
+  const customValidationFunctions = readOptionalStringArray(
+    raw,
+    "customValidationFunctions",
     "nestjs",
     configPath,
   );
@@ -703,6 +710,7 @@ function validateNestjs(raw: unknown, configPath: string): NestjsConfig {
     ...(requireGlobalAuthGuard !== undefined ? { requireGlobalAuthGuard } : {}),
     ...(customValidationDecorators !== undefined ? { customValidationDecorators } : {}),
     ...(customValidationProviders !== undefined ? { customValidationProviders } : {}),
+    ...(customValidationFunctions !== undefined ? { customValidationFunctions } : {}),
     ...(customAuthGuards !== undefined ? { customAuthGuards } : {}),
     ...(publicDecorators !== undefined ? { publicDecorators } : {}),
     ...(publicControllers !== undefined ? { publicControllers } : {}),

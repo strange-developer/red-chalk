@@ -86,6 +86,7 @@ interface ValidationPipeFinding {
 interface NestScanOptions {
   readonly customValidationDecorators: ReadonlySet<string>;
   readonly customValidationProviders: ReadonlySet<string>;
+  readonly customValidationFunctions: ReadonlySet<string>;
   readonly customAuthGuards: ReadonlySet<string>;
   readonly publicDecorators: ReadonlySet<string>;
   readonly publicControllers: readonly string[];
@@ -1108,6 +1109,16 @@ function scanNestFile(
         if (methodName === "useGlobalGuards" && args.length > 0) {
           result.hasGlobalGuard = true;
         }
+
+        if (
+          options.customValidationFunctions.size > 0 &&
+          ((calleeName !== undefined &&
+            options.customValidationFunctions.has(calleeName)) ||
+            (methodName !== undefined &&
+              options.customValidationFunctions.has(methodName)))
+        ) {
+          result.hasStrictGlobalValidationPipe = true;
+        }
       } else if (node.type === "ObjectExpression") {
         inspectProviderObject(node, bindings, parsed, relPath, options, result);
       }
@@ -1121,7 +1132,7 @@ export const nestBootstrapInvariantsRule: Rule = {
   defaultSeverity: "error",
   title: "Enforce NestJS bootstrap safety invariants",
   description:
-    "Auto-enabled when `@nestjs/core` is found in any non-ignored `package.json` (or when `nestjs.enabled` is `true`). Scans non-test TypeScript files in each NestJS app's source directory to verify `enableShutdownHooks()`, global strict `ValidationPipe` (`whitelist: true` and `forbidNonWhitelisted: true`) or custom `APP_PIPE` / `nestjs.customValidationDecorators` / `nestjs.customValidationProviders`, global exception filter, and global auth guard (or per-controller `@UseGuards(...)` coverage when `nestjs.customAuthGuards` is configured, respecting `nestjs.publicDecorators` and `nestjs.publicControllers`).",
+    "Auto-enabled when `@nestjs/core` is found in any non-ignored `package.json` (or when `nestjs.enabled` is `true`). Scans non-test TypeScript files in each NestJS app's source directory to verify `enableShutdownHooks()`, global strict `ValidationPipe` (`whitelist: true` and `forbidNonWhitelisted: true`) or custom `APP_PIPE` / `nestjs.customValidationDecorators` / `nestjs.customValidationProviders` / `nestjs.customValidationFunctions`, global exception filter, and global auth guard (or per-controller `@UseGuards(...)` coverage when `nestjs.customAuthGuards` is configured, respecting `nestjs.publicDecorators` and `nestjs.publicControllers`).",
   remediation: NEST_001_REMEDIATION,
   configKeys: [
     "tiers.arch",
@@ -1132,6 +1143,7 @@ export const nestBootstrapInvariantsRule: Rule = {
     "nestjs.requireGlobalAuthGuard",
     "nestjs.customValidationDecorators",
     "nestjs.customValidationProviders",
+    "nestjs.customValidationFunctions",
     "nestjs.customAuthGuards",
     "nestjs.publicDecorators",
     "nestjs.publicControllers",
@@ -1186,6 +1198,10 @@ export const nestBootstrapInvariantsRule: Rule = {
       ),
       customValidationProviders: normalizeNameSet(
         nestConfig.customValidationProviders,
+        false,
+      ),
+      customValidationFunctions: normalizeNameSet(
+        nestConfig.customValidationFunctions,
         false,
       ),
       customAuthGuards: normalizeNameSet(nestConfig.customAuthGuards, false),

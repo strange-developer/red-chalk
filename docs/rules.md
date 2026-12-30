@@ -67,10 +67,10 @@ Run `pnpm docs:gen` after updating any rule definition in `src/rules/`. CI verif
 
 - **Tier:** `arch`
 - **Default severity:** `error`
-- **Config keys:** `tiers.arch`, `nestjs.enabled`, `nestjs.srcDir`, `nestjs.modulesDir`, `nestjs.mainFile`, `nestjs.requireGlobalAuthGuard`, `nestjs.customValidationDecorators`, `nestjs.customValidationProviders`, `nestjs.customAuthGuards`, `nestjs.publicDecorators`, `nestjs.publicControllers`, `rules.NEST-001`, `ignore`
+- **Config keys:** `tiers.arch`, `nestjs.enabled`, `nestjs.srcDir`, `nestjs.modulesDir`, `nestjs.mainFile`, `nestjs.requireGlobalAuthGuard`, `nestjs.customValidationDecorators`, `nestjs.customValidationProviders`, `nestjs.customValidationFunctions`, `nestjs.customAuthGuards`, `nestjs.publicDecorators`, `nestjs.publicControllers`, `rules.NEST-001`, `ignore`
 - **Docs URL:** `docs/rules.md#nest-001`
 
-Auto-enabled when `@nestjs/core` is found in any non-ignored `package.json` (or when `nestjs.enabled` is `true`). Scans non-test TypeScript files in each NestJS app's source directory to verify `enableShutdownHooks()`, global strict `ValidationPipe` (`whitelist: true` and `forbidNonWhitelisted: true`) or custom `APP_PIPE` / `nestjs.customValidationDecorators` / `nestjs.customValidationProviders`, global exception filter, and global auth guard (or per-controller `@UseGuards(...)` coverage when `nestjs.customAuthGuards` is configured, respecting `nestjs.publicDecorators` and `nestjs.publicControllers`).
+Auto-enabled when `@nestjs/core` is found in any non-ignored `package.json` (or when `nestjs.enabled` is `true`). Scans non-test TypeScript files in each NestJS app's source directory to verify `enableShutdownHooks()`, global strict `ValidationPipe` (`whitelist: true` and `forbidNonWhitelisted: true`) or custom `APP_PIPE` / `nestjs.customValidationDecorators` / `nestjs.customValidationProviders` / `nestjs.customValidationFunctions`, global exception filter, and global auth guard (or per-controller `@UseGuards(...)` coverage when `nestjs.customAuthGuards` is configured, respecting `nestjs.publicDecorators` and `nestjs.publicControllers`).
 
 ### Remediation
 
@@ -1034,11 +1034,11 @@ await ky.get("https://api.example.com/users");
 - **Config keys:** `tiers.static`, `rules.REL-002`, `ignore`
 - **Docs URL:** `docs/rules.md#rel-002`
 
-Flags missing or unbounded pool/timeout configuration (`max`, `connectionTimeoutMillis`, `idleTimeoutMillis`, `connectTimeout`, `commandTimeout`, `maxRetriesPerRequest`) and missing `.on("error", ...)` listeners for `pg`, `pg-pool`, `postgres`, `knex`, `mysql2`, `ioredis`, and `redis`. Exempts `maxRetriesPerRequest: null` when `bullmq` is imported in the same file, and exempts `commandTimeout` on BullMQ Redis connections (`bullmq` imported or `maxRetriesPerRequest: null`).
+Flags missing or unbounded pool/timeout configuration (`max`, `connectionTimeoutMillis`, `idleTimeoutMillis`, `connectTimeout`, `commandTimeout`, `maxRetriesPerRequest`) and missing `.on("error", ...)` listeners for `pg`, `pg-pool`, `postgres`, `knex`, `mysql2`, `ioredis`, and `redis`. Exempts `maxRetriesPerRequest: null` when `bullmq` is imported in the same file or `enableReadyCheck: false` is set for a BullMQ queue factory, and exempts `commandTimeout` on BullMQ Redis connections (`bullmq` imported or `maxRetriesPerRequest: null`).
 
 ### Remediation
 
-Configure finite, positive pool bounds and timeouts (e.g. `max`, `connectionTimeoutMillis`, `idleTimeoutMillis`, `connectTimeout`, and `commandTimeout` for non-BullMQ `ioredis`) and attach an `.on("error", ...)` listener on `pg` `Pool` and `ioredis`/`redis` clients. Avoid `0`, `Infinity`, or unbounded retry settings (`maxRetriesPerRequest: null` is only exempt when `bullmq` is imported in the same file; `commandTimeout` is exempt on BullMQ Redis connections).
+Configure finite, positive pool bounds and timeouts (e.g. `max`, `connectionTimeoutMillis`, `idleTimeoutMillis`, `connectTimeout`, and `commandTimeout` for non-BullMQ `ioredis`) and attach an `.on("error", ...)` listener on `pg` `Pool` and `ioredis`/`redis` clients. Avoid `0`, `Infinity`, or unbounded retry settings (`maxRetriesPerRequest: null` is only exempt when `bullmq` is imported in the same file or `enableReadyCheck: false` is set for a BullMQ queue factory; `commandTimeout` is exempt on BullMQ Redis connections).
 
 ### Bad
 

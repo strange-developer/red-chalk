@@ -59,7 +59,7 @@ const TRANSPARENT_WRAPPERS = new Set([
 ]);
 
 export const REL_002_REMEDIATION =
-  'Configure finite, positive pool bounds and timeouts (e.g. `max`, `connectionTimeoutMillis`, `idleTimeoutMillis`, `connectTimeout`, and `commandTimeout` for non-BullMQ `ioredis`) and attach an `.on("error", ...)` listener on `pg` `Pool` and `ioredis`/`redis` clients. Avoid `0`, `Infinity`, or unbounded retry settings (`maxRetriesPerRequest: null` is only exempt when `bullmq` is imported in the same file; `commandTimeout` is exempt on BullMQ Redis connections).';
+  'Configure finite, positive pool bounds and timeouts (e.g. `max`, `connectionTimeoutMillis`, `idleTimeoutMillis`, `connectTimeout`, and `commandTimeout` for non-BullMQ `ioredis`) and attach an `.on("error", ...)` listener on `pg` `Pool` and `ioredis`/`redis` clients. Avoid `0`, `Infinity`, or unbounded retry settings (`maxRetriesPerRequest: null` is only exempt when `bullmq` is imported in the same file or `enableReadyCheck: false` is set for a BullMQ queue factory; `commandTimeout` is exempt on BullMQ Redis connections).';
 
 function isUnboundedNumericValue(node: AstNode | undefined): boolean {
   if (node === undefined) {
@@ -132,6 +132,17 @@ function resolveLocalObject(
       return resolved;
     }
   }
+  if (expr.type === "CallExpression") {
+    const callArgs = expr["arguments"];
+    if (Array.isArray(callArgs)) {
+      for (const callArg of callArgs) {
+        const innerObj = resolveLocalObject(callArg, localObjects);
+        if (innerObj !== undefined) {
+          return innerObj;
+        }
+      }
+    }
+  }
   return undefined;
 }
 
@@ -145,6 +156,11 @@ function looksLikeOptionsArg(arg: unknown): boolean {
   }
   if (expr.type === "MemberExpression") {
     const chain = getMemberChain(expr);
+    const last = chain !== undefined && chain.length > 0 ? chain[chain.length - 1] : undefined;
+    return last !== undefined && /(?:opt|config|cfg|setting|param)/i.test(last);
+  }
+  if (expr.type === "CallExpression") {
+    const chain = getMemberChain(expr["callee"]);
     const last = chain !== undefined && chain.length > 0 ? chain[chain.length - 1] : undefined;
     return last !== undefined && /(?:opt|config|cfg|setting|param)/i.test(last);
   }
@@ -885,6 +901,13 @@ function scanFile(
             retriesVal !== undefined &&
             retriesVal.type === "Literal" &&
             retriesVal["value"] === null;
+          const readyCheckProp = getObjectProperty(optsObj, "enableReadyCheck");
+          const readyCheckVal =
+            readyCheckProp !== undefined ? unwrapExpression(readyCheckProp["value"]) : undefined;
+          const hasEnableReadyCheckFalse =
+            readyCheckVal !== undefined &&
+            readyCheckVal.type === "Literal" &&
+            readyCheckVal["value"] === false;
           const isBullmqConnection = hasBullmq || isMaxRetriesNull;
 
           const missing: string[] = [];
@@ -928,11 +951,11 @@ function scanFile(
                 "Redis client sets unbounded `maxRetriesPerRequest: Infinity`.",
                 "Set `maxRetriesPerRequest` to a finite positive integer (e.g. `3`).",
               );
-            } else if (!hasBullmq && isMaxRetriesNull) {
+            } else if (!hasBullmq && !hasEnableReadyCheckFalse && isMaxRetriesNull) {
               report(
                 retriesProp,
                 "Redis client sets `maxRetriesPerRequest: null` without `bullmq` imported in this file.",
-                "Set `maxRetriesPerRequest` to a finite integer (e.g. `3`), or import `bullmq` if this connection backs a BullMQ Worker.",
+                "Set `maxRetriesPerRequest` to a finite integer (e.g. `3`), or import `bullmq` (or set `enableReadyCheck: false` in a dedicated BullMQ queue factory) if this connection backs a BullMQ Worker.",
               );
             }
           }
@@ -1045,7 +1068,7 @@ export const relPoolBoundsRule: Rule = {
   defaultSeverity: "error",
   title: "Require bounded DB and Redis connection pool settings",
   description:
-    'Flags missing or unbounded pool/timeout configuration (`max`, `connectionTimeoutMillis`, `idleTimeoutMillis`, `connectTimeout`, `commandTimeout`, `maxRetriesPerRequest`) and missing `.on("error", ...)` listeners for `pg`, `pg-pool`, `postgres`, `knex`, `mysql2`, `ioredis`, and `redis`. Exempts `maxRetriesPerRequest: null` when `bullmq` is imported in the same file, and exempts `commandTimeout` on BullMQ Redis connections (`bullmq` imported or `maxRetriesPerRequest: null`).',
+    'Flags missing or unbounded pool/timeout configuration (`max`, `connectionTimeoutMillis`, `idleTimeoutMillis`, `connectTimeout`, `commandTimeout`, `maxRetriesPerRequest`) and missing `.on("error", ...)` listeners for `pg`, `pg-pool`, `postgres`, `knex`, `mysql2`, `ioredis`, and `redis`. Exempts `maxRetriesPerRequest: null` when `bullmq` is imported in the same file or `enableReadyCheck: false` is set for a BullMQ queue factory, and exempts `commandTimeout` on BullMQ Redis connections (`bullmq` imported or `maxRetriesPerRequest: null`).',
   remediation: REL_002_REMEDIATION,
   configKeys: ["tiers.static", "rules.REL-002", "ignore"],
   examples: {

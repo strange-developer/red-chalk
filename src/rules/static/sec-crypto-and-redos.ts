@@ -132,12 +132,60 @@ function isRegExpEscapeCall(node: unknown): boolean {
   return false;
 }
 
+function isManualRegexEscapeReplaceCall(node: unknown): boolean {
+  const expr = unwrapExpression(node);
+  if (expr === undefined || expr.type !== "CallExpression") {
+    return false;
+  }
+  const callee = unwrapExpression(expr["callee"]);
+  if (callee === undefined || callee.type !== "MemberExpression") {
+    return false;
+  }
+  const prop = getPropertyName(callee["property"]);
+  if (prop !== "replace" && prop !== "replaceAll") {
+    return false;
+  }
+  const args = expr["arguments"];
+  if (!Array.isArray(args) || args.length < 2) {
+    return false;
+  }
+  const patternArg = unwrapExpression(args[0]);
+  const replacement = getStringLiteralValue(args[1]);
+  if (
+    patternArg === undefined ||
+    patternArg.type !== "Literal" ||
+    patternArg["regex"] === undefined ||
+    patternArg["regex"] === null ||
+    replacement === undefined
+  ) {
+    return false;
+  }
+  const regexInfo = patternArg["regex"] as Record<string, unknown>;
+  const pattern = typeof regexInfo["pattern"] === "string" ? regexInfo["pattern"] : "";
+  const flags = typeof regexInfo["flags"] === "string" ? regexInfo["flags"] : "";
+  if (!flags.includes("g")) {
+    return false;
+  }
+  if (replacement !== "\\$&" && replacement !== "\\\\$&") {
+    return false;
+  }
+  // Verify the character class covers regex metacharacters like .*+?^${}()|[\]
+  return (
+    pattern.includes("[") &&
+    pattern.includes("*") &&
+    pattern.includes("+") &&
+    pattern.includes("?") &&
+    pattern.includes("(") &&
+    pattern.includes(")")
+  );
+}
+
 function isRegExpEscapeDerivedExpr(node: unknown): boolean {
   const expr = unwrapExpression(node);
   if (expr === undefined) {
     return false;
   }
-  if (isRegExpEscapeCall(expr)) {
+  if (isRegExpEscapeCall(expr) || isManualRegexEscapeReplaceCall(expr)) {
     return true;
   }
   if (expr.type === "TemplateLiteral") {
@@ -285,6 +333,126 @@ function isRegExpLiteral(node: unknown): boolean {
   );
 }
 
+function isEscapedJoinCall(
+  expr: AstNode,
+  scopes: readonly ValueScope[],
+  escapeHelpers: ReadonlySet<string>,
+): boolean {
+  if (expr.type !== "CallExpression") {
+    return false;
+  }
+  const callee = unwrapExpression(expr["callee"]);
+  if (callee === undefined || callee.type !== "MemberExpression") {
+    return false;
+  }
+  if (getPropertyName(callee["property"]) !== "join") {
+    return false;
+  }
+  const joinArgs = expr["arguments"];
+  if (
+    Array.isArray(joinArgs) &&
+    joinArgs.length > 0 &&
+    getStringLiteralValue(joinArgs[0]) === undefined
+  ) {
+    return false;
+  }
+  let current = unwrapExpression(callee["object"]);
+  while (current !== undefined && current.type === "CallExpression") {
+    const innerCallee = unwrapExpression(current["callee"]);
+    if (innerCallee === undefined || innerCallee.type !== "MemberExpression") {
+      break;
+    }
+    const method = getPropertyName(innerCallee["property"]);
+    if (method === "map") {
+      const mapArgs = current["arguments"];
+      if (Array.isArray(mapArgs) && mapArgs.length > 0) {
+        const mapper = unwrapExpression(mapArgs[0]);
+        if (mapper !== undefined) {
+          if (
+            mapper.type === "Identifier" &&
+            typeof mapper["name"] === "string" &&
+            escapeHelpers.has(mapper["name"])
+          ) {
+            return true;
+          }
+          const mapperChain = getMemberChain(mapper);
+          if (
+            mapperChain !== undefined &&
+            ((mapperChain.length === 2 &&
+              mapperChain[0] === "RegExp" &&
+              mapperChain[1] === "escape") ||
+              (mapperChain.length === 3 &&
+                (mapperChain[0] === "globalThis" || mapperChain[0] === "window") &&
+                mapperChain[1] === "RegExp" &&
+                mapperChain[2] === "escape"))
+          ) {
+            return true;
+          }
+          if (isFunctionNode(mapper)) {
+            const body = mapper["body"];
+            if (isAstNode(body)) {
+              if (body.type !== "BlockStatement") {
+                if (isSafeRegExpPattern(body, scopes, escapeHelpers)) {
+                  return true;
+                }
+              } else {
+                let hasRet = false;
+                let allSafe = true;
+                walkAst(body, {
+                  enter(n) {
+                    if (n !== body && isFunctionNode(n)) {
+                      return false;
+                    }
+                    if (n.type === "ReturnStatement") {
+                      hasRet = true;
+                      if (!isSafeRegExpPattern(n["argument"], scopes, escapeHelpers)) {
+                        allSafe = false;
+                      }
+                    }
+                  },
+                });
+                if (hasRet && allSafe) {
+                  return true;
+                }
+              }
+            }
+          }
+        }
+      }
+      return false;
+    }
+    if (method === "filter" || method === "sort" || method === "slice" || method === "reverse") {
+      current = unwrapExpression(innerCallee["object"]);
+      continue;
+    }
+    break;
+  }
+  return false;
+}
+
+function isStaticStringArrayExpr(
+  node: unknown,
+  staticArrayNames: ReadonlySet<string>,
+): boolean {
+  const expr = unwrapExpression(node);
+  if (expr === undefined) {
+    return false;
+  }
+  if (expr.type === "Identifier" && typeof expr["name"] === "string") {
+    return staticArrayNames.has(expr["name"]);
+  }
+  if (expr.type === "ArrayExpression") {
+    const elements = expr["elements"];
+    if (!Array.isArray(elements)) {
+      return false;
+    }
+    return elements.every(
+      (el) => el !== null && getStringLiteralValue(el) !== undefined,
+    );
+  }
+  return false;
+}
+
 function isSafeRegExpPattern(
   node: unknown,
   scopes: readonly ValueScope[],
@@ -300,7 +468,7 @@ function isSafeRegExpPattern(
   if (isRegExpLiteral(expr)) {
     return true;
   }
-  if (isRegExpEscapeCall(expr)) {
+  if (isRegExpEscapeCall(expr) || isManualRegexEscapeReplaceCall(expr)) {
     return true;
   }
   if (expr.type === "CallExpression") {
@@ -311,6 +479,9 @@ function isSafeRegExpPattern(
       typeof callee["name"] === "string" &&
       escapeHelpers.has(callee["name"])
     ) {
+      return true;
+    }
+    if (isEscapedJoinCall(expr, scopes, escapeHelpers)) {
       return true;
     }
   }
@@ -413,6 +584,7 @@ function checkParsedFile(
     ? collectCryptoBindings(parsed)
     : undefined;
   const escapeHelpers = collectRegExpEscapeHelpers(parsed);
+  const staticStringArrays = new Set<string>();
   const scopes: ValueScope[] = [];
   const violations: Violation[] = [];
 
@@ -433,8 +605,37 @@ function checkParsedFile(
 
       const currentScope = scopes[scopes.length - 1];
 
+      if (node.type === "ForOfStatement" && currentScope !== undefined) {
+        if (isStaticStringArrayExpr(node["right"], staticStringArrays)) {
+          const left = node["left"];
+          let loopVarName: string | undefined;
+          if (isAstNode(left) && left.type === "VariableDeclaration") {
+            const decls = left["declarations"];
+            if (Array.isArray(decls) && decls.length > 0 && isAstNode(decls[0])) {
+              const id = decls[0]["id"];
+              if (isAstNode(id) && id.type === "Identifier" && typeof id["name"] === "string") {
+                loopVarName = id["name"];
+              }
+            }
+          } else if (isAstNode(left) && left.type === "Identifier" && typeof left["name"] === "string") {
+            loopVarName = left["name"];
+          }
+          if (loopVarName !== undefined) {
+            currentScope.safeRegexPatterns.set(loopVarName, true);
+          }
+        }
+      }
+
       if (node.type === "VariableDeclarator" && currentScope !== undefined) {
         const parentDecl = ancestors[ancestors.length - 1];
+        const grandParent = ancestors[ancestors.length - 2];
+        if (
+          grandParent !== undefined &&
+          grandParent.type === "ForOfStatement" &&
+          grandParent["left"] === parentDecl
+        ) {
+          return;
+        }
         const isConst =
           parentDecl !== undefined &&
           parentDecl.type === "VariableDeclaration" &&
@@ -449,6 +650,9 @@ function checkParsedFile(
         ) {
           const varName = id["name"];
           if (isConst) {
+            if (isStaticStringArrayExpr(init, staticStringArrays)) {
+              staticStringArrays.add(varName);
+            }
             const staticStr = resolveStaticString(init, scopes);
             currentScope.constStrings.set(varName, staticStr ?? null);
             currentScope.safeRegexPatterns.set(

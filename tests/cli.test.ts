@@ -352,6 +352,7 @@ describe("red-chalk CLI and docs sync", () => {
           "    requireGlobalAuthGuard: false,",
           '    customValidationDecorators: ["ContractRoute"],',
           '    customValidationProviders: ["ContractRouteInterceptor"],',
+          '    customValidationFunctions: ["parseS2sSubjectBody"],',
           '    customAuthGuards: ["SessionGuard", "S2sGuard"],',
           '    publicDecorators: ["Public"],',
           '    publicControllers: ["HealthController"],',
@@ -407,6 +408,9 @@ describe("red-chalk CLI and docs sync", () => {
       expect(loaded.nestjs.customValidationDecorators).toEqual(["ContractRoute"]);
       expect(loaded.nestjs.customValidationProviders).toEqual([
         "ContractRouteInterceptor",
+      ]);
+      expect(loaded.nestjs.customValidationFunctions).toEqual([
+        "parseS2sSubjectBody",
       ]);
       expect(loaded.nestjs.customAuthGuards).toEqual(["SessionGuard", "S2sGuard"]);
       expect(loaded.nestjs.publicDecorators).toEqual(["Public"]);

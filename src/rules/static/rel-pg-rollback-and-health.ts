@@ -361,6 +361,26 @@ function checkPgRollbackInScope(
 
         // Case 1: Outer try/catch/finally where finally calls client.release() with 0 args.
         if (finalizer !== undefined) {
+          let finalizerEndsPool = false;
+          walkAst(finalizer, {
+            enter(inner) {
+              if (inner.type === "CallExpression") {
+                const chain = getMemberChain(inner["callee"]);
+                if (
+                  chain !== undefined &&
+                  chain.length >= 2 &&
+                  chain[chain.length - 1] === "end" &&
+                  chain[chain.length - 2] !== clientName
+                ) {
+                  finalizerEndsPool = true;
+                  return false;
+                }
+              }
+            },
+          });
+          if (finalizerEndsPool) {
+            continue;
+          }
           const { destroyCalls, unsafeCalls } = getClientReleaseCalls(
             finalizer,
             clientName,
