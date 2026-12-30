@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_CONFIG } from "../src/core/config-loader.ts";
+import { runChecks } from "../src/core/runner.ts";
 import {
   scanTypeScriptEscapeHatches,
   tsNoEscapeHatchesRule,
@@ -210,4 +211,102 @@ describe("TS-001 (ts-no-escape-hatches)", () => {
       rmSync(tempDir, { recursive: true, force: true });
     }
   });
+
+  it("flags as unknown as T, <any>x, and <T>(<unknown>x) without double-reporting as unknown as any", () => {
+    const source = [
+      "interface User { id: string; }",
+      "declare const raw: string;",
+      "export const a = raw as unknown as User;",
+      "export const b = (raw as unknown) as User;",
+      "export const c = raw as unknown as any;",
+      "export const d = <any>raw;",
+      "export const e = <User>(<unknown>raw);",
+      "export const f = <any>(<unknown>raw);",
+    ].join("\n");
+
+    const findings = scanTypeScriptEscapeHatches(source, "src/casts.ts");
+    expect(findings.map((f) => f.line)).toEqual([3, 4, 5, 6, 7, 8]);
+    expect(findings[0]?.message).toContain("as unknown as T");
+    expect(findings[1]?.message).toContain("as unknown as T");
+    expect(findings[2]?.message).toContain("as any");
+    expect(findings[3]?.message).toContain("<any>");
+    expect(findings[4]?.message).toContain("<T>(<unknown>x)");
+    expect(findings[5]?.message).toContain("<any>");
+  });
+
+  it("does not flag single as unknown, regular type assertions, JSX elements, or __tests__ files", async () => {
+    const safeTs = [
+      "interface User { id: string; }",
+      "declare const raw: string;",
+      "export const widened = raw as unknown;",
+      "export const narrowed = raw as string;",
+      "export const literal = { ok: true } as const;",
+      "export function identity<T>(value: T): T { return value; }",
+      "export const generic = identity<string>(raw);",
+    ].join("\n");
+    expect(scanTypeScriptEscapeHatches(safeTs, "src/safe.ts")).toEqual([]);
+
+    const safeTsx = [
+      "export function Component({ label }: { label: string }) {",
+      "  return <section><span data-role=\"tag\">{label}</span></section>;",
+      "}",
+    ].join("\n");
+    expect(scanTypeScriptEscapeHatches(safeTsx, "src/Component.tsx")).toEqual([]);
+
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "red-chalk-ts001-"));
+    try {
+      mkdirSync(path.join(tempDir, "src", "__tests__"), { recursive: true });
+      writeFileSync(
+        path.join(tempDir, "src", "__tests__", "helper.ts"),
+        "export const x = 1 as unknown as string;\nexport const y = <any>1;\n",
+      );
+      writeFileSync(
+        path.join(tempDir, "src", "Component.tsx"),
+        `${safeTsx}\n`,
+      );
+
+      const violations = await tsNoEscapeHatchesRule.run({
+        cwd: tempDir,
+        config: DEFAULT_CONFIG,
+        changedOnly: false,
+        severity: "error",
+      });
+      expect(violations).toEqual([]);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("respects justified red-chalk-ignore TS-001 inline comments in runChecks", async () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "red-chalk-ts001-ign-"));
+    try {
+      mkdirSync(path.join(tempDir, "src"), { recursive: true });
+      writeFileSync(
+        path.join(tempDir, "src", "bridge.ts"),
+        [
+          "interface Legacy { id: string; }",
+          "declare const raw: string;",
+          "// red-chalk-ignore TS-001: third-party SDK returns opaque runtime object",
+          "export const allowed = raw as unknown as Legacy;",
+          "// red-chalk-ignore TS-001: ok",
+          "export const rejectedShort = raw as unknown as Legacy;",
+          "export const inlineAllowed = <any>raw; // red-chalk-ignore TS-001: legacy CJS interop requires raw cast",
+        ].join("\n"),
+      );
+
+      const result = await runChecks({
+        tier: "static",
+        cwd: tempDir,
+        changedOnly: false,
+        config: DEFAULT_CONFIG,
+      });
+
+      const ts001 = result.violations.filter((v) => v.code === "TS-001");
+      expect(ts001.map((v) => v.line)).toEqual([6]);
+      expect(result.exitCode).toBe(1);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });
+

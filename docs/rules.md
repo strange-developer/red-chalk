@@ -9,29 +9,57 @@ Run `pnpm docs:gen` after updating any rule definition in `src/rules/`. CI verif
 | Code | Tier | Default Severity | Title |
 | :--- | :--- | :--- | :--- |
 | [NEST-001](#nest-001) | `arch` | `error` | Enforce NestJS bootstrap safety invariants |
+| [NEST-002](#nest-002) | `arch` | `error` | Require explicit @Inject(...) when emitDecoratorMetadata is disabled |
+| [NEST-003](#nest-003) | `arch` | `warn` | Flag NestJS forwardRef() cycles and @Global() module sprawl |
+| [NEST-004](#nest-004) | `arch` | `warn` | Isolate NestJS controllers from ORM drivers and cap controller size |
+| [OPS-001](#ops-001) | `arch` | `error` | Enforce final-stage Node Dockerfile & .dockerignore hygiene |
+| [OPS-002](#ops-002) | `arch` | `warn` | Enforce Docker Compose image pinning, loopback DB ports, and CI version parity |
+| [OPS-003](#ops-003) | `arch` | `warn` | Enforce GitHub Actions timeout, lockfile, zizmor, Node parity, and release concurrency hygiene |
 | [PERF-001](#perf-001) | `static` | `warn` | Avoid expensive Intl and RegExp allocations inside loops |
 | [PERF-002](#perf-002) | `static` | `error` | Require explicit max token limits on LLM requests |
 | [PERF-003](#perf-003) | `static` | `warn` | Require cleanup and visibility guards for frontend polling intervals |
+| [PERF-004](#perf-004) | `static` | `error` | Avoid dynamic argument spreads in stack-sensitive builtins |
+| [PERF-005](#perf-005) | `static` | `warn` | Bound in-memory `Map`/`Set` caches |
+| [PERF-006](#perf-006) | `static` | `error` | Disallow blocking sync Node.js I/O and crypto on runtime paths |
+| [PERF-007](#perf-007) | `static` | `warn` | Require cleanup/abort on async `useEffect` state updates |
 | [PG-001](#pg-001) | `static` | `error` | Guard destructive SQL operations in forward migrations |
 | [PG-002](#pg-002) | `arch` | `error` | Harden PostgreSQL SECURITY DEFINER functions |
 | [PG-003](#pg-003) | `arch` | `warn` | Index PostgreSQL foreign keys and remove redundant prefix indexes |
 | [PG-004](#pg-004) | `arch` | `error` | Require PostgreSQL Row Level Security and policies on tenant tables |
 | [PG-005](#pg-005) | `static` | `error` | Disallow float monetary columns and unsafe SKIP LOCKED cursors |
+| [PG-006](#pg-006) | `arch` | `error` | Require safe InitPlan and null-safe casts for current_setting() in RLS policies |
 | [PWA-001](#pwa-001) | `arch` | `error` | Validate PWA web app manifest, PNG icons, and HTML metadata parity |
-| [PWA-002](#pwa-002) | `static` | `error` | Enforce safe Service Worker lifecycle and caching guards |
+| [PWA-002](#pwa-002) | `static` | `error` | Enforce safe Service Worker lifecycle, registration, and caching guards |
 | [PWA-003](#pwa-003) | `ux` | `error` | Enforce live PWA cache headers, CSP compatibility, and Cache Storage hygiene |
 | [REL-001](#rel-001) | `static` | `error` | Require explicit timeouts on outbound HTTP requests |
 | [REL-002](#rel-002) | `static` | `error` | Require bounded DB and Redis connection pool settings |
 | [REL-003](#rel-003) | `static` | `error` | Disallow external network I/O inside database transactions |
 | [REL-004](#rel-004) | `static` | `error` | Require bounded retry, backoff, retention, and concurrency on queues |
+| [REL-005](#rel-005) | `static` | `error` | Require `maxOutputLength` on `node:zlib` decompression |
+| [REL-006](#rel-006) | `static` | `error` | Prevent `pg` rollback client poisoning and isolate liveness probes |
+| [SEC-001](#sec-001) | `static` | `error` | Require constant-time comparisons for secrets and MACs |
+| [SEC-002](#sec-002) | `static` | `error` | Require explicit redirect safety on credential-bearing fetch() calls |
+| [SEC-003](#sec-003) | `static` | `error` | Disallow secrets in browser storage and direct document.cookie writes |
+| [SEC-004](#sec-004) | `static` | `error` | Prevent open redirects (CWE-601) and protocol-relative bypasses |
+| [SEC-005](#sec-005) | `static` | `error` | Enforce secure server-side cookie flags and RFC 6265bis prefixes |
+| [SEC-006](#sec-006) | `static` | `error` | Require strict Zod request boundary schemas |
+| [SEC-007](#sec-007) | `static` | `error` | Require fail-fast secret environment variables without hardcoded fallbacks |
+| [SEC-008](#sec-008) | `static` | `error` | Guard against secret-scanner suppressions and broad allowlists |
+| [SEC-010](#sec-010) | `static` | `error` | Disallow unsanitized DOM XSS sinks |
+| [SEC-011](#sec-011) | `static` | `error` | Disallow weak/non-AEAD crypto ciphers and dynamic RegExp ReDoS |
 | [TEST-001](#test-001) | `static` | `error` | Disallow fixed sleeps in tests |
 | [TEST-002](#test-002) | `static` | `error` | Disallow mocked databases in integration tests |
+| [TEST-003](#test-003) | `arch` | `warn` | Enforce Vitest & Playwright test configuration hygiene |
+| [TEST-004](#test-004) | `static` | `warn` | Disallow mocked first-party APIs in Playwright E2E specs |
 | [TS-001](#ts-001) | `static` | `error` | Disallow TypeScript escape hatches |
 | [UX-001](#ux-001) | `ux` | `error` | Disallow runtime console, page, and HTTP errors |
 | [UX-002](#ux-002) | `ux` | `error` | Disallow horizontal layout overflow |
 | [UX-003](#ux-003) | `ux` | `warn` | Enforce minimum mobile touch target size |
 | [UX-004](#ux-004) | `ux` | `error` | Enforce CLS budget and explicit media dimensions |
 | [UX-005](#ux-005) | `ux` | `error` | Enforce live HTTP security headers and API cache-control |
+| [UX-006](#ux-006) | `ux` | `error` | Enforce live WCAG 2.2 A/AA accessibility and landmark/heading hygiene |
+| [UX-007](#ux-007) | `static` | `warn` | Avoid missing or blank <Suspense> fallbacks |
+| [UX-008](#ux-008) | `static` | `warn` | Require keyboard Escape dismissal and focus restoration on custom modals |
 
 <a id="nest-001"></a>
 
@@ -39,14 +67,14 @@ Run `pnpm docs:gen` after updating any rule definition in `src/rules/`. CI verif
 
 - **Tier:** `arch`
 - **Default severity:** `error`
-- **Config keys:** `tiers.arch`, `nestjs.enabled`, `nestjs.srcDir`, `nestjs.modulesDir`, `nestjs.mainFile`, `nestjs.requireGlobalAuthGuard`, `rules.NEST-001`, `ignore`
+- **Config keys:** `tiers.arch`, `nestjs.enabled`, `nestjs.srcDir`, `nestjs.modulesDir`, `nestjs.mainFile`, `nestjs.requireGlobalAuthGuard`, `nestjs.customValidationDecorators`, `nestjs.customValidationProviders`, `nestjs.customValidationFunctions`, `nestjs.customAuthGuards`, `nestjs.publicDecorators`, `nestjs.publicControllers`, `rules.NEST-001`, `ignore`
 - **Docs URL:** `docs/rules.md#nest-001`
 
-Auto-enabled when `@nestjs/core` is found in any non-ignored `package.json` (or when `nestjs.enabled` is `true`). Scans non-test TypeScript files in each NestJS app's source directory to verify `enableShutdownHooks()`, global strict `ValidationPipe` (`whitelist: true` and `forbidNonWhitelisted: true`) or custom `APP_PIPE`, global exception filter, and global auth guard.
+Auto-enabled when `@nestjs/core` is found in any non-ignored `package.json` (or when `nestjs.enabled` is `true`). Scans non-test TypeScript files in each NestJS app's source directory to verify `enableShutdownHooks()`, global strict `ValidationPipe` (`whitelist: true` and `forbidNonWhitelisted: true`) or custom `APP_PIPE` / `nestjs.customValidationDecorators` / `nestjs.customValidationProviders` / `nestjs.customValidationFunctions`, global exception filter, and global auth guard (or per-controller `@UseGuards(...)` coverage when `nestjs.customAuthGuards` is configured, respecting `nestjs.publicDecorators` and `nestjs.publicControllers`).
 
 ### Remediation
 
-Ensure every NestJS application enables `app.enableShutdownHooks()`, registers a global strict `ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })` (or custom validation `APP_PIPE`), registers a global exception filter (`useGlobalFilters` or `APP_FILTER`), and registers a global auth guard (`useGlobalGuards` or `APP_GUARD`, unless `nestjs.requireGlobalAuthGuard: false`).
+Ensure every NestJS application enables `app.enableShutdownHooks()`, registers a global strict `ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })` (or custom validation `APP_PIPE`, `nestjs.customValidationDecorators`, or `nestjs.customValidationProviders`), registers a global exception filter (`useGlobalFilters` or `APP_FILTER`), and registers a global auth guard (`useGlobalGuards` or `APP_GUARD`, or per-controller `@UseGuards(...)` with `nestjs.customAuthGuards` plus `nestjs.publicDecorators`/`nestjs.publicControllers`, unless `nestjs.requireGlobalAuthGuard: false`).
 
 ### Bad
 
@@ -79,6 +107,249 @@ async function bootstrap() {
   await app.listen(3000);
 }
 bootstrap();
+```
+
+<a id="nest-002"></a>
+
+## NEST-002 — Require explicit @Inject(...) when emitDecoratorMetadata is disabled
+
+- **Tier:** `arch`
+- **Default severity:** `error`
+- **Config keys:** `tiers.arch`, `nestjs.enabled`, `nestjs.srcDir`, `nestjs.modulesDir`, `rules.NEST-002`, `ignore`
+- **Docs URL:** `docs/rules.md#nest-002`
+
+Auto-enabled when `@nestjs/core` is found in a non-ignored `package.json` (or when `nestjs.enabled` is `true`). Resolves each NestJS app's `tsconfig.json` `extends` chain and, whenever `compilerOptions.emitDecoratorMetadata` is not `true` (common with `esbuild`, `swc`, `tsdown`, or `tsx`), flags constructor parameters on `@Controller`, `@Injectable`, `@Module`, and `@Catch` classes that omit an explicit `@Inject(...)` decorator.
+
+### Remediation
+
+Add explicit `@Inject(<Token>)` decorators to every constructor parameter in NestJS `@Controller`, `@Injectable`, `@Module`, and `@Catch` classes when `tsconfig.json` does not set `compilerOptions.emitDecoratorMetadata: true` (for example under `esbuild`, `swc`, `tsdown`, or `tsx`), or enable `emitDecoratorMetadata: true` when compiling with `tsc`.
+
+### Bad
+
+```ts
+import { Injectable } from '@nestjs/common';
+import { UsersRepository } from './users.repository';
+
+@Injectable()
+export class UsersService {
+  constructor(private readonly usersRepo: UsersRepository) {}
+}
+```
+
+### Good
+
+```ts
+import { Inject, Injectable } from '@nestjs/common';
+import { UsersRepository } from './users.repository';
+
+@Injectable()
+export class UsersService {
+  constructor(@Inject(UsersRepository) private readonly usersRepo: UsersRepository) {}
+}
+```
+
+<a id="nest-003"></a>
+
+## NEST-003 — Flag NestJS forwardRef() cycles and @Global() module sprawl
+
+- **Tier:** `arch`
+- **Default severity:** `warn`
+- **Config keys:** `tiers.arch`, `nestjs.enabled`, `nestjs.globalAllowedPaths`, `rules.NEST-003`, `ignore`
+- **Docs URL:** `docs/rules.md#nest-003`
+
+Strictly import-gated on `@nestjs/common` (avoiding `React.forwardRef` collisions). Flags calls to NestJS `forwardRef()` indicating circular DI graphs, and flags `@Global()` decorators on classes outside allowed infrastructure paths (`core`, `infra`, `common`, `config`, `db`, `database`, `redis`, `telemetry` by default, or `nestjs.globalAllowedPaths`).
+
+### Remediation
+
+Eliminate NestJS `forwardRef()` calls by extracting shared logic into a lower-level service or domain event bus, and restrict `@Global()` modules to foundational infrastructure directories (by default `core`, `infra`, `common`, `config`, `db`, `database`, `redis`, `telemetry`, or configure `nestjs.globalAllowedPaths`).
+
+### Bad
+
+```ts
+import { Global, Module, forwardRef } from '@nestjs/common';
+import { OrdersModule } from '../orders/orders.module';
+
+@Global()
+@Module({ imports: [forwardRef(() => OrdersModule)] })
+export class BillingModule {}
+```
+
+### Good
+
+```ts
+import { Module } from '@nestjs/common';
+import { SharedPricingModule } from '../shared/pricing.module';
+
+@Module({ imports: [SharedPricingModule] })
+export class BillingModule {}
+```
+
+<a id="nest-004"></a>
+
+## NEST-004 — Isolate NestJS controllers from ORM drivers and cap controller size
+
+- **Tier:** `arch`
+- **Default severity:** `warn`
+- **Config keys:** `tiers.arch`, `nestjs.enabled`, `nestjs.maxControllerLines`, `rules.NEST-004`, `ignore`
+- **Docs URL:** `docs/rules.md#nest-004`
+
+Scans non-test files containing a NestJS `@Controller` class (import-gated on `@nestjs/common`) and flags direct runtime imports of database/ORM driver packages (`drizzle-orm`, `pg`, `pg-pool`, `postgres`, `@prisma/client`, `kysely`, `typeorm`). Type-only imports are allowed. When `nestjs.maxControllerLines` is configured, also flags controller files exceeding that line cap.
+
+### Remediation
+
+Keep NestJS `@Controller` classes thin and isolated from database/ORM runtime packages (`drizzle-orm`, `pg`, `pg-pool`, `postgres`, `@prisma/client`, `kysely`, `typeorm`) by delegating queries to `@Injectable()` services or repositories. Optionally configure `nestjs.maxControllerLines` to cap controller file length.
+
+### Bad
+
+```ts
+import { Controller, Get } from '@nestjs/common';
+import { eq } from 'drizzle-orm';
+
+@Controller('users')
+export class UsersController {
+  @Get()
+  list() {
+    return eq;
+  }
+}
+```
+
+### Good
+
+```ts
+import { Controller, Get, Inject } from '@nestjs/common';
+import { UsersService } from './users.service';
+
+@Controller('users')
+export class UsersController {
+  constructor(@Inject(UsersService) private readonly usersService: UsersService) {}
+
+  @Get()
+  list() {
+    return this.usersService.list();
+  }
+}
+```
+
+<a id="ops-001"></a>
+
+## OPS-001 — Enforce final-stage Node Dockerfile & .dockerignore hygiene
+
+- **Tier:** `arch`
+- **Default severity:** `error`
+- **Config keys:** `tiers.arch`, `rules.OPS-001`, `ignore`
+- **Docs URL:** `docs/rules.md#ops-001`
+
+Audits final-stage Dockerfile hardening and `.dockerignore` secret hygiene: requires a non-root `USER` (or `:nonroot` base image), forbids PID-1 signal-swallowing shell/package-manager `CMD`/`ENTRYPOINT` wrappers unless guarded by `tini`/`dumb-init`, requires `HEALTHCHECK` probes to target liveness endpoints and bound `fetch(...)` with `AbortSignal.timeout`/`AbortController`, and requires `.dockerignore` to exclude `.env*`, `*.pem`, `*.key`, and `*.dump`.
+
+### Remediation
+
+Run the final container stage as a non-root USER, launch the process directly in exec form (or via tini/dumb-init) instead of shell/package-manager wrappers, point HEALTHCHECK at a liveness endpoint with AbortSignal.timeout/AbortController when using fetch, and maintain a .dockerignore excluding .env*, *.pem, *.key, and *.dump.
+
+### Bad
+
+```dockerfile
+FROM node:22-alpine
+WORKDIR /app
+COPY . .
+HEALTHCHECK CMD node -e "fetch('http://localhost:3000/ready')"
+CMD ["npm", "start"]
+```
+
+### Good
+
+```dockerfile
+FROM node:22-alpine
+WORKDIR /app
+COPY --chown=node:node dist ./dist
+USER node
+HEALTHCHECK CMD node -e "fetch('http://localhost:3000/healthz', { signal: AbortSignal.timeout(3000) }).then(r => process.exit(r.ok ? 0 : 1))"
+CMD ["node", "dist/server.js"]
+```
+
+<a id="ops-002"></a>
+
+## OPS-002 — Enforce Docker Compose image pinning, loopback DB ports, and CI version parity
+
+- **Tier:** `arch`
+- **Default severity:** `warn`
+- **Config keys:** `tiers.arch`, `rules.OPS-002`, `ignore`
+- **Docs URL:** `docs/rules.md#ops-002`
+
+Audits Docker Compose files (`docker-compose*.{yml,yaml}`, `compose*.{yml,yaml}`): flags `:latest` or untagged service images, flags database/cache (`postgres`, `postgis`, `timescaledb`, `pgvector`, `redis`, `valkey`, `mysql`, `mariadb`, `mongo`) published ports that do not explicitly bind to `127.0.0.1`/`localhost`/`::1`, and flags Postgres/Redis/Valkey `major.minor` version drift against `.github/workflows/*.{yml,yaml}` service containers.
+
+### Remediation
+
+Pin all Docker Compose service images to explicit version tags (or digests) instead of `:latest` or untagged images, bind database/cache ports explicitly to `127.0.0.1:` (or `host_ip: "127.0.0.1"`), and keep Postgres/Redis/Valkey image `major.minor` versions aligned between Compose files and `.github/workflows/*.{yml,yaml}`.
+
+### Bad
+
+```yaml
+services:
+  db:
+    image: postgres:latest
+    ports:
+      - "5432:5432"
+```
+
+### Good
+
+```yaml
+services:
+  db:
+    image: postgres:16.4-alpine
+    ports:
+      - "127.0.0.1:5432:5432"
+```
+
+<a id="ops-003"></a>
+
+## OPS-003 — Enforce GitHub Actions timeout, lockfile, zizmor, Node parity, and release concurrency hygiene
+
+- **Tier:** `arch`
+- **Default severity:** `warn`
+- **Config keys:** `tiers.arch`, `rules.OPS-003`, `ignore`
+- **Docs URL:** `docs/rules.md#ops-003`
+
+Audits `.github/workflows/*.{yml,yaml}`: requires `timeout-minutes` on every non-reusable job, requires lockfile-safe installs (`pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile`/`--immutable`, `npm ci`), flags `# zizmor: ignore` suppressions, checks literal `actions/setup-node` `node-version` parity against `.node-version`/`.nvmrc`/`package.json` `engines.node`, and requires `concurrency.cancel-in-progress: false` on release/deploy/publish workflows.
+
+### Remediation
+
+Set `timeout-minutes` on every GitHub Actions job, enforce lockfile-respecting installs (`pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile`/`--immutable`, `npm ci`), avoid `# zizmor: ignore` suppressions, keep `actions/setup-node` `node-version` aligned with `.node-version`/`.nvmrc`/`package.json` `engines.node` (or use `node-version-file`), and set `concurrency.cancel-in-progress: false` on release/deploy/publish workflows.
+
+### Bad
+
+```yaml
+name: Release
+concurrency:
+  group: release
+  cancel-in-progress: true
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: pnpm install
+```
+
+### Good
+
+```yaml
+name: Release
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm install --frozen-lockfile
 ```
 
 <a id="perf-001"></a>
@@ -189,6 +460,171 @@ export function StatusPoller() {
     return () => clearInterval(id);
   }, []);
   return null;
+}
+```
+
+<a id="perf-004"></a>
+
+## PERF-004 — Avoid dynamic argument spreads in stack-sensitive builtins
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.PERF-004`, `ignore`
+- **Docs URL:** `docs/rules.md#perf-004`
+
+Flags dynamic `SpreadElement` arguments passed to `Math.min`, `Math.max`, `String.fromCharCode`, and `String.fromCodePoint`, which pass every element on the V8 call stack and throw `RangeError: Maximum call stack size exceeded` for large arrays.
+
+### Remediation
+
+Replace dynamic argument spreads in `Math.min`/`Math.max` with an iterative loop or `reduce`, and replace spreads in `String.fromCharCode`/`String.fromCodePoint` with a chunked loop or `TextDecoder` to avoid V8 `RangeError: Maximum call stack size exceeded` on large arrays.
+
+### Bad
+
+```ts
+export function peak(values: number[]): number {
+  return Math.max(...values);
+}
+export function toText(bytes: Uint8Array): string {
+  return String.fromCharCode(...bytes);
+}
+```
+
+### Good
+
+```ts
+export function peak(values: number[]): number {
+  let max = -Infinity;
+  for (const v of values) {
+    if (v > max) max = v;
+  }
+  return max;
+}
+export function toText(bytes: Uint8Array): string {
+  return new TextDecoder("latin1").decode(bytes);
+}
+```
+
+<a id="perf-005"></a>
+
+## PERF-005 — Bound in-memory `Map`/`Set` caches
+
+- **Tier:** `static`
+- **Default severity:** `warn`
+- **Config keys:** `tiers.static`, `rules.PERF-005`, `ignore`
+- **Docs URL:** `docs/rules.md#perf-005`
+
+Flags module-scope `Map`/`Set` collections mutated inside runtime functions (outside startup/registration helpers) and `*Cache`/`*Memo`/`*Seen` class fields initialized to `new Map()`/`new Set()` that never check `.size` and never call `.delete()` or `.clear()`.
+
+### Remediation
+
+Bound in-memory `Map`/`Set` caches with a maximum size check (`cache.size`) and eviction (`.delete(...)`, `.clear()`, or an LRU cache) or switch to `WeakMap`/`WeakSet` when keys are objects.
+
+### Bad
+
+```ts
+const responseCache = new Map<string, string>();
+
+export function cacheResponse(key: string, body: string): void {
+  responseCache.set(key, body);
+}
+```
+
+### Good
+
+```ts
+const MAX_ENTRIES = 1000;
+const responseCache = new Map<string, string>();
+
+export function cacheResponse(key: string, body: string): void {
+  if (responseCache.size >= MAX_ENTRIES) {
+    const oldestKey = responseCache.keys().next().value;
+    if (oldestKey !== undefined) responseCache.delete(oldestKey);
+  }
+  responseCache.set(key, body);
+}
+```
+
+<a id="perf-006"></a>
+
+## PERF-006 — Disallow blocking sync Node.js I/O and crypto on runtime paths
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.PERF-006`, `ignore`
+- **Docs URL:** `docs/rules.md#perf-006`
+
+Flags imported synchronous `node:fs`, `node:child_process`, `node:crypto`, and `node:zlib` calls executed inside `async` functions, `@Controller`/`@Injectable` methods (excluding constructors and NestJS startup hooks), or loops inside functions. Exempts shebang CLI entrypoints, `scripts/`, `bin/`, `*.config.*`, `cli.*`, top-level startup code, constructors, and `*Sync`-named helpers.
+
+### Remediation
+
+Replace synchronous Node.js `fs`, `child_process`, `crypto`, and `zlib` calls on async/server/loop runtime paths with their non-blocking async equivalents (`node:fs/promises`, async `execFile`/`spawn`, callback/promisified `crypto` and `zlib`).
+
+### Bad
+
+```ts
+import { readFileSync } from "node:fs";
+
+export async function loadInvoice(path: string): Promise<string> {
+  return readFileSync(path, "utf8");
+}
+```
+
+### Good
+
+```ts
+import { readFile } from "node:fs/promises";
+
+export async function loadInvoice(path: string): Promise<string> {
+  return readFile(path, "utf8");
+}
+```
+
+<a id="perf-007"></a>
+
+## PERF-007 — Require cleanup/abort on async `useEffect` state updates
+
+- **Tier:** `static`
+- **Default severity:** `warn`
+- **Config keys:** `tiers.static`, `rules.PERF-007`, `ignore`
+- **Docs URL:** `docs/rules.md#perf-007`
+
+Flags React `useEffect` callbacks that perform an async operation (`fetch`, `axios`, `await`, or `.then(...)`) and call a state setter or `dispatch` after the async boundary without returning a cleanup function.
+
+### Remediation
+
+Return a cleanup function from `useEffect` that aborts in-flight requests (`const controller = new AbortController(); ... return () => controller.abort();`) or guards post-await state updates with an `ignore`/`cancelled` flag cleared in cleanup.
+
+### Bad
+
+```tsx
+import { useEffect, useState } from "react";
+
+export function UserProfile({ id }: { id: string }) {
+  const [user, setUser] = useState(null);
+  useEffect(() => {
+    fetch(`/api/users/${id}`)
+      .then((res) => res.json())
+      .then((data) => setUser(data));
+  }, [id]);
+  return <div>{String(user)}</div>;
+}
+```
+
+### Good
+
+```tsx
+import { useEffect, useState } from "react";
+
+export function UserProfile({ id }: { id: string }) {
+  const [user, setUser] = useState(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`/api/users/${id}`, { signal: controller.signal })
+      .then((res) => res.json())
+      .then((data) => setUser(data));
+    return () => controller.abort();
+  }, [id]);
+  return <div>{String(user)}</div>;
 }
 ```
 
@@ -323,14 +759,14 @@ CREATE INDEX idx_orders_tenant_created ON orders (tenant_id, created_at);
 
 - **Tier:** `arch`
 - **Default severity:** `error`
-- **Config keys:** `tiers.arch`, `database.migrationsDir`, `database.dialect`, `database.tenantColumns`, `database.rlsExemptTables`, `rules.PG-004`, `ignore`
+- **Config keys:** `tiers.arch`, `database.migrationsDir`, `database.dialect`, `database.tenantColumns`, `database.rlsExemptTables`, `database.rlsForcePolicy`, `rules.PG-004`, `ignore`
 - **Docs URL:** `docs/rules.md#pg-004`
 
-Replays forward PostgreSQL migrations per migration root and flags live tables containing a configured tenant column (not in `database.rlsExemptTables`) that are missing `ENABLE ROW LEVEL SECURITY` or have zero active `CREATE POLICY` definitions.
+Replays forward PostgreSQL migrations per migration root and flags live tables containing a configured tenant column (not in `database.rlsExemptTables`) that are missing `ENABLE ROW LEVEL SECURITY`, have zero active `CREATE POLICY` definitions, or violate `database.rlsForcePolicy` (`"force"` or `"no-force"`).
 
 ### Remediation
 
-Enable Row Level Security (`ALTER TABLE <table_name> ENABLE ROW LEVEL SECURITY;`) and define at least one `CREATE POLICY` on every multi-tenant table (also add `FORCE ROW LEVEL SECURITY` if the application connects as the table owner). Exempt non-tenant tables explicitly via `database.rlsExemptTables`.
+Enable Row Level Security (`ALTER TABLE <table_name> ENABLE ROW LEVEL SECURITY;`) and define at least one `CREATE POLICY` on every multi-tenant table. Configure `database.rlsForcePolicy` (`"force"` or `"no-force"`) to enforce `FORCE ROW LEVEL SECURITY` policy consistently, and exempt non-tenant tables explicitly via `database.rlsExemptTables`.
 
 ### Bad
 
@@ -354,7 +790,7 @@ CREATE TABLE invoices (
 ALTER TABLE invoices ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY invoices_tenant_isolation ON invoices
-  USING (tenant_id = current_setting('app.tenant_id', true)::uuid);
+  USING (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid));
 ```
 
 <a id="pg-005"></a>
@@ -363,7 +799,7 @@ CREATE POLICY invoices_tenant_isolation ON invoices
 
 - **Tier:** `static`
 - **Default severity:** `error`
-- **Config keys:** `database.migrationsDir`, `database.dialect`, `database.financialColumnPattern`, `tiers.static`, `rules.PG-005`, `ignore`
+- **Config keys:** `database.migrationsDir`, `database.dialect`, `database.financialColumnPattern`, `database.financialColumnIgnore`, `tiers.static`, `rules.PG-005`, `ignore`
 - **Docs URL:** `docs/rules.md#pg-005`
 
 Flags (1) floating-point column types (`FLOAT`, `FLOAT4`, `FLOAT8`, `REAL`, `DOUBLE PRECISION`) on strictly monetary columns in forward PostgreSQL migrations, and (2) `FOR [NO KEY] UPDATE ... SKIP LOCKED` combined with monotonic `id`/`seq`/`cursor > $...` predicates in SQL migrations and non-test TS/JS SQL literals.
@@ -388,6 +824,36 @@ CREATE TABLE invoices (id bigint PRIMARY KEY, amount numeric(12, 2) NOT NULL, er
 SELECT id, payload FROM outbox WHERE status = 'pending' ORDER BY created_at LIMIT 10 FOR UPDATE SKIP LOCKED;
 ```
 
+<a id="pg-006"></a>
+
+## PG-006 — Require safe InitPlan and null-safe casts for current_setting() in RLS policies
+
+- **Tier:** `arch`
+- **Default severity:** `error`
+- **Config keys:** `tiers.arch`, `database.migrationsDir`, `database.dialect`, `rules.PG-006`, `ignore`
+- **Docs URL:** `docs/rules.md#pg-006`
+
+Replays forward PostgreSQL migrations per migration root and inspects active Row Level Security policy `USING` and `WITH CHECK` predicates (including `ALTER POLICY` updates and dynamic `DO $$ EXECUTE format(...)` loops), flagging `current_setting(...)` calls not wrapped in an InitPlan `(SELECT ...)` subquery and unguarded `::uuid` / `CAST(... AS uuid)` casts without `nullif(..., '')`.
+
+### Remediation
+
+Wrap `current_setting(...)` calls in RLS policy predicates inside a scalar subquery `(SELECT ...)` so PostgreSQL caches the value via an InitPlan instead of evaluating it per row, and guard `::uuid` / `CAST(... AS uuid)` casts with `nullif(current_setting(...), '')` (or an explicit regex/non-empty check) so empty or unset GUCs return `NULL` instead of throwing `22P02`.
+
+### Bad
+
+```sql
+CREATE POLICY invoices_tenant_isolation ON invoices
+  USING (tenant_id = current_setting('app.tenant_id', true)::uuid);
+```
+
+### Good
+
+```sql
+CREATE POLICY invoices_tenant_isolation ON invoices
+  USING (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid))
+  WITH CHECK (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid));
+```
+
 <a id="pwa-001"></a>
 
 ## PWA-001 — Validate PWA web app manifest, PNG icons, and HTML metadata parity
@@ -397,11 +863,11 @@ SELECT id, payload FROM outbox WHERE status = 'pending' ORDER BY created_at LIMI
 - **Config keys:** `tiers.arch`, `pwa.enabled`, `pwa.manifestPath`, `pwa.htmlFiles`, `pwa.publicDir`, `rules.PWA-001`, `ignore`
 - **Docs URL:** `docs/rules.md#pwa-001`
 
-Auto-enabled when a web app manifest is discovered (ignoring browser-extension `manifest_version` and build-output manifests) or when `pwa.enabled` is `true`. Validates manifest JSON, required fields, `192x192` and `512x512` icons, bans combined `any maskable` purpose, verifies 24-byte PNG `IHDR` dimensions against `sizes`, and checks HTML `<link rel="manifest">`, `theme-color`, and `apple-touch-icon` parity when HTML files are present.
+Auto-enabled when a JSON web app manifest or Next.js App Router `app/manifest.{ts,js}` module is discovered (ignoring browser-extension `manifest_version` and build-output manifests) or when `pwa.enabled` is `true`. Validates manifest JSON or statically extracted `app/manifest.{ts,js}` default exports, required fields, `192x192` and `512x512` icons, bans combined `any maskable` purpose, verifies 24-byte PNG `IHDR` dimensions against `sizes`, and checks HTML `<link rel="manifest">`, `theme-color`, and `apple-touch-icon` parity when HTML files are present.
 
 ### Remediation
 
-Provide a valid JSON Web App Manifest with `name`/`short_name`, `start_url`, a valid `display` mode (`standalone`, `fullscreen`, or `minimal-ui`), separate `192x192` and `512x512` icons whose PNG `IHDR` dimensions match `sizes` (never combining `any` and `maskable` in one icon `purpose`), and matching HTML `<link rel="manifest">`, `<meta name="theme-color">`, and `<link rel="apple-touch-icon">` tags.
+Provide a valid Web App Manifest (JSON `manifest.webmanifest`/`manifest.json` or Next.js App Router `app/manifest.{ts,js}`) with `name`/`short_name`, `start_url`, a valid `display` mode (`standalone`, `fullscreen`, or `minimal-ui`), separate `192x192` and `512x512` icons whose PNG `IHDR` dimensions match `sizes` (never combining `any` and `maskable` in one icon `purpose`), and matching HTML `<link rel="manifest">`, `<meta name="theme-color">`, and `<link rel="apple-touch-icon">` tags when HTML files are present.
 
 ### Bad
 
@@ -454,58 +920,39 @@ Provide a valid JSON Web App Manifest with `name`/`short_name`, `start_url`, a v
 
 <a id="pwa-002"></a>
 
-## PWA-002 — Enforce safe Service Worker lifecycle and caching guards
+## PWA-002 — Enforce safe Service Worker lifecycle, registration, and caching guards
 
 - **Tier:** `static`
 - **Default severity:** `error`
 - **Config keys:** `pwa.enabled`, `pwa.swPath`, `pwa.apiPathPrefix`, `ux.apiPathPrefix`, `tiers.static`, `rules.PWA-002`, `ignore`
 - **Docs URL:** `docs/rules.md#pwa-002`
 
-Auto-enabled when a Service Worker file is detected (or `pwa.enabled: true`). Bans blind `skipWaiting()` in `install`, requires `apiPathPrefix` exclusion and `Cache-Control` (`no-store`/`private`), `Authorization`, and `Set-Cookie` guards before `cache.put`/`cache.add` in `fetch`, and requires `caches.delete(...)` in `activate` when caches are opened.
+Auto-enabled when a Service Worker, Serwist/Workbox setup, `<SerwistProvider>`, or `navigator.serviceWorker.register(...)` call is detected (or `pwa.enabled: true`). Bans blind `skipWaiting()` in `install` and `skipWaiting: true` in Serwist/Workbox, requires `apiPathPrefix` exclusion and `Cache-Control` (`no-store`/`private`), `Authorization`, and `Set-Cookie` guards before `cache.put`/`cache.add` in `fetch`, requires `caches.delete(...)` in `activate` when caches are opened, requires `<SerwistProvider reloadOnOnline={false}>`, and requires `{ updateViaCache: "none" }` on `navigator.serviceWorker.register(...)`.
 
 ### Remediation
 
-Do not call `skipWaiting()` unconditionally inside the `install` event handler; trigger `self.skipWaiting()` from a `message` event listener after user confirmation so active tabs do not break on mismatched chunks. Before calling `cache.put`/`cache.add` inside the `fetch` handler, exclude `apiPathPrefix` requests and guard against responses with `Cache-Control: no-store`/`private`, `Authorization` request headers, and `Set-Cookie` response headers. Add an `activate` event listener that prunes obsolete cache versions with `caches.delete(...)` whenever the Service Worker opens caches.
+Do not call `skipWaiting()` unconditionally inside the `install` event handler or set `skipWaiting: true` in Serwist/Workbox; trigger `self.skipWaiting()` from a `message` event listener after user confirmation so active tabs do not break on mismatched chunks. Before calling `cache.put`/`cache.add` inside the `fetch` handler, exclude `apiPathPrefix` requests and guard against responses with `Cache-Control: no-store`/`private`, `Authorization` request headers, and `Set-Cookie` response headers. Add an `activate` event listener that prunes obsolete cache versions with `caches.delete(...)` whenever the Service Worker opens caches. Pass `reloadOnOnline={false}` explicitly to `<SerwistProvider>` so transient mobile reconnects do not trigger jarring full-page reloads. Pass `{ updateViaCache: "none" }` to `navigator.serviceWorker.register(...)` so browser HTTP caches never serve stale Service Worker scripts.
 
 ### Bad
 
-```ts
-self.addEventListener("install", () => {
-  self.skipWaiting();
-});
-self.addEventListener("fetch", (event) => {
-  event.respondWith(caches.open('v1').then(async (cache) => {
-    const res = await fetch(event.request);
-    await cache.put(event.request, res.clone());
-    return res;
-  }));
-});
+```tsx
+import { Serwist } from "serwist";
+import { SerwistProvider } from "@serwist/next/react";
+
+const serwist = new Serwist({ skipWaiting: true });
+navigator.serviceWorker.register("/sw.js");
+export const App = ({ children }: { children: React.ReactNode }) => <SerwistProvider swUrl="/sw.js">{children}</SerwistProvider>;
 ```
 
 ### Good
 
-```ts
-self.addEventListener("message", (event) => {
-  if (event.data?.type === "SKIP_WAITING") self.skipWaiting();
-});
-self.addEventListener("activate", (event) => {
-  event.waitUntil(caches.keys().then((keys) => Promise.all(
-    keys.filter((k) => k !== "v2").map((k) => caches.delete(k)),
-  )));
-});
-self.addEventListener("fetch", (event) => {
-  const url = new URL(event.request.url);
-  if (url.pathname.startsWith("/api/")) return;
-  if (event.request.headers.get("Authorization")) return;
-  event.respondWith((async () => {
-    const res = await fetch(event.request);
-    const cc = res.headers.get("Cache-Control") || "";
-    if (cc.includes("no-store") || cc.includes("private") || res.headers.has("Set-Cookie")) return res;
-    const cache = await caches.open("v2");
-    await cache.put(event.request, res.clone());
-    return res;
-  })());
-});
+```tsx
+import { Serwist } from "serwist";
+import { SerwistProvider } from "@serwist/next/react";
+
+const serwist = new Serwist({ skipWaiting: false });
+navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" });
+export const App = ({ children }: { children: React.ReactNode }) => <SerwistProvider swUrl="/sw.js" reloadOnOnline={false}>{children}</SerwistProvider>;
 ```
 
 <a id="pwa-003"></a>
@@ -550,17 +997,20 @@ Content-Security-Policy: default-src 'self'; worker-src 'self'; manifest-src 'se
 - **Config keys:** `tiers.static`, `rules.REL-001`, `ignore`
 - **Docs URL:** `docs/rules.md#rel-001`
 
-Flags outbound HTTP calls (`fetch`, `axios`, `undici.request`, `got`) missing explicit `timeout`/`signal` or setting disabled timeouts (`0`/`false`), and `ky` calls explicitly setting `timeout: false` or `timeout: 0`. Skips test files, declaration files, `Request` passthroughs, and Service Worker files.
+Flags outbound HTTP/network calls (`fetch`, DI-injected `fetchImpl`/`*.fetchImpl`, `axios`, `undici.request`, `got`, `@aws-sdk/client-s3` `new S3Client`, and `nodemailer.createTransport`) missing explicit `timeout`/`signal`/`requestHandler`/`connectionTimeout`/`socketTimeout` or setting disabled timeouts (`0`/`false`/`Infinity`/`null`/`undefined`), and `ky` calls explicitly setting `timeout: false` or `timeout: 0`. Skips test files, declaration files, `Request` passthroughs, Service Worker files, and `nodemailer` `{ jsonTransport: true }` / `{ streamTransport: true }`.
 
 ### Remediation
 
-Pass an explicit timeout/abort signal (e.g. `signal: AbortSignal.timeout(5000)` for `fetch`/`undici`, or a finite positive `timeout` for `axios`/`got`). Do not set `timeout: false` or `timeout: 0`.
+Pass an explicit timeout/abort signal (e.g. `signal: AbortSignal.timeout(5000)` for `fetch`/`fetchImpl`/`undici`, a finite positive `timeout` for `axios`/`got`, `requestHandler: new NodeHttpHandler({ requestTimeout: 5000, connectionTimeout: 3000 })` for `S3Client`, or `connectionTimeout` + `socketTimeout` for `nodemailer.createTransport`). Do not set `timeout: false` or `timeout: 0`.
 
 ### Bad
 
 ```ts
 const res = await fetch("https://api.example.com/users");
+await this.fetchImpl("https://api.example.com/users");
 await axios.get("https://api.example.com/users", { timeout: 0 });
+const s3 = new S3Client({ region: "us-east-1" });
+const mailer = nodemailer.createTransport({ host: "smtp.example.com", port: 587 });
 await ky.get("https://api.example.com/users", { timeout: false });
 ```
 
@@ -568,7 +1018,10 @@ await ky.get("https://api.example.com/users", { timeout: false });
 
 ```ts
 const res = await fetch("https://api.example.com/users", { signal: AbortSignal.timeout(5000) });
+await this.fetchImpl("https://api.example.com/users", { signal: AbortSignal.timeout(5000) });
 await axios.get("https://api.example.com/users", { timeout: 5000 });
+const s3 = new S3Client({ region: "us-east-1", requestHandler: new NodeHttpHandler({ requestTimeout: 5000, connectionTimeout: 3000 }) });
+const mailer = nodemailer.createTransport({ host: "smtp.example.com", port: 587, connectionTimeout: 5000, socketTimeout: 10000 });
 await ky.get("https://api.example.com/users");
 ```
 
@@ -581,25 +1034,31 @@ await ky.get("https://api.example.com/users");
 - **Config keys:** `tiers.static`, `rules.REL-002`, `ignore`
 - **Docs URL:** `docs/rules.md#rel-002`
 
-Flags missing or unbounded pool/timeout configuration (`max`, `connectionTimeoutMillis`, `idleTimeoutMillis`, `connectTimeout`, `maxRetriesPerRequest`) for `pg`, `pg-pool`, `postgres`, `knex`, `mysql2`, `ioredis`, and `redis`. Exempts `maxRetriesPerRequest: null` when `bullmq` is imported in the same file.
+Flags missing or unbounded pool/timeout configuration (`max`, `connectionTimeoutMillis`, `idleTimeoutMillis`, `connectTimeout`, `commandTimeout`, `maxRetriesPerRequest`) and missing `.on("error", ...)` listeners for `pg`, `pg-pool`, `postgres`, `knex`, `mysql2`, `ioredis`, and `redis`. Exempts `maxRetriesPerRequest: null` when `bullmq` is imported in the same file or `enableReadyCheck: false` is set for a BullMQ queue factory, and exempts `commandTimeout` on BullMQ Redis connections (`bullmq` imported or `maxRetriesPerRequest: null`).
 
 ### Remediation
 
-Configure finite, positive pool bounds and timeouts (e.g. `max`, `connectionTimeoutMillis`, `idleTimeoutMillis`, `connectTimeout`). Avoid `0`, `Infinity`, or unbounded retry settings (`maxRetriesPerRequest: null` is only exempt when `bullmq` is imported in the same file).
+Configure finite, positive pool bounds and timeouts (e.g. `max`, `connectionTimeoutMillis`, `idleTimeoutMillis`, `connectTimeout`, and `commandTimeout` for non-BullMQ `ioredis`) and attach an `.on("error", ...)` listener on `pg` `Pool` and `ioredis`/`redis` clients. Avoid `0`, `Infinity`, or unbounded retry settings (`maxRetriesPerRequest: null` is only exempt when `bullmq` is imported in the same file or `enableReadyCheck: false` is set for a BullMQ queue factory; `commandTimeout` is exempt on BullMQ Redis connections).
 
 ### Bad
 
 ```ts
 import { Pool } from "pg";
+import Redis from "ioredis";
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 const pool2 = new Pool({ max: 0, connectionTimeoutMillis: 0 });
+const redis = new Redis(process.env.REDIS_URL!);
 ```
 
 ### Good
 
 ```ts
 import { Pool } from "pg";
+import Redis from "ioredis";
 const pool = new Pool({ max: 10, connectionTimeoutMillis: 5000, idleTimeoutMillis: 30000 });
+pool.on("error", (err) => console.error(err));
+const redis = new Redis(process.env.REDIS_URL!, { connectTimeout: 5000, commandTimeout: 5000 });
+redis.on("error", (err) => console.error(err));
 ```
 
 <a id="rel-003"></a>
@@ -644,11 +1103,11 @@ await fetch("https://api.example.com/notify", { signal: AbortSignal.timeout(5000
 - **Config keys:** `queues.provider`, `queues.dir`, `queues.requireBackoff`, `tiers.static`, `rules.REL-004`, `ignore`
 - **Docs URL:** `docs/rules.md#rel-004`
 
-Import-gated for `bullmq` and `pg-boss`: flags missing/unbounded job retry `attempts`, missing `backoff` (when `attempts > 1` and `queues.requireBackoff !== false`), simultaneous `removeOnComplete: false` and `removeOnFail: false`, `Worker` missing `concurrency`, and pg-boss unbounded retries or missing `work()` batch/team bounds. Respects `defaultJobOptions` in the same file.
+Import-gated for `bullmq` and `pg-boss`: flags missing/unbounded job retry `attempts`, missing `backoff` (when `attempts > 1` and `queues.requireBackoff !== false`), `removeOnFail: false` (standalone or with `removeOnComplete: false`), warns on `removeOnFail: true` (silent DLQ drop), flags BullMQ `Worker` missing `concurrency` or `.on("error", ...)` listener, and flags pg-boss unbounded retries or missing `work()` batch/team bounds. Respects `defaultJobOptions` in the same file.
 
 ### Remediation
 
-Bound queue retries, backoff, retention, and worker concurrency: for BullMQ set finite `attempts`, `backoff` (when `attempts > 1`), do not set both `removeOnComplete: false` and `removeOnFail: false`, and set `Worker` `concurrency`. For pg-boss bound `retryLimit`, configure `retryBackoff`/`retryDelay`, and pass `batchSize`/`teamSize`/`localConcurrency` to `work()`.
+Bound queue retries, backoff, retention, and worker concurrency/error handling: for BullMQ set finite `attempts`, `backoff` (when `attempts > 1`), bound failed-job retention (do not set `removeOnFail: false`; prefer `{ count: 1000, age: 86400 }` or a positive count over `removeOnFail: true`), set `Worker` `concurrency`, and attach `worker.on("error", ...)`. For pg-boss bound `retryLimit`, configure `retryBackoff`/`retryDelay`, and pass `batchSize`/`teamSize`/`localConcurrency` to `work()`.
 
 ### Bad
 
@@ -667,10 +1126,462 @@ const q = new Queue("emails", {
     attempts: 3,
     backoff: { type: "exponential", delay: 1000 },
     removeOnComplete: true,
-    removeOnFail: 100,
+    removeOnFail: { count: 1000, age: 86400 },
   },
 });
 const w = new Worker("emails", async (job) => {}, { concurrency: 5 });
+w.on("error", (err) => console.error(err));
+```
+
+<a id="rel-005"></a>
+
+## REL-005 — Require `maxOutputLength` on `node:zlib` decompression
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.REL-005`, `ignore`
+- **Docs URL:** `docs/rules.md#rel-005`
+
+Flags `node:zlib` streaming, buffer, callback, sync, and `promisify`-wrapped decompression calls that omit `maxOutputLength` or set it to `<= 0`, `Infinity`, `null`, or `undefined`, preventing zip/gzip decompression bomb memory exhaustion.
+
+### Remediation
+
+Pass an explicit positive finite `maxOutputLength` option (for example `{ maxOutputLength: 10 * 1024 * 1024 }`) to every `node:zlib` decompression call to protect against zip/gzip decompression bombs.
+
+### Bad
+
+```ts
+import { createGunzip, gunzipSync } from "node:zlib";
+
+const stream = createGunzip();
+const data = gunzipSync(payload);
+const unbounded = gunzipSync(payload, { maxOutputLength: Infinity });
+```
+
+### Good
+
+```ts
+import { createGunzip, gunzipSync } from "node:zlib";
+
+const MAX_BYTES = 10 * 1024 * 1024;
+const stream = createGunzip({ maxOutputLength: MAX_BYTES });
+const data = gunzipSync(payload, { maxOutputLength: MAX_BYTES });
+```
+
+<a id="rel-006"></a>
+
+## REL-006 — Prevent `pg` rollback client poisoning and isolate liveness probes
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.REL-006`, `ignore`
+- **Docs URL:** `docs/rules.md#rel-006`
+
+Flags `pg` transaction handlers that release a client with 0 arguments when `ROLLBACK` can fail (poisoning the pool with an aborted transaction) and flags liveness endpoints (`/health`, `/healthz`, `/livez`) that directly invoke database or Redis queries/pings.
+
+### Remediation
+
+On `pg` transaction rollback failure, destroy the client via `client.release(rollbackError)` or `client.release(rollbackFailed)` instead of 0-arg `client.release()`. Keep liveness endpoints (`/health`, `/healthz`, `/livez`) free of database/Redis queries and pings—move dependency checks to a readiness endpoint (`/ready`, `/readyz`, `/readiness`).
+
+### Bad
+
+```ts
+import { Pool } from "pg";
+const pool = new Pool();
+
+export async function transfer() {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+app.get("/health", async (_req, res) => {
+  await pool.query("SELECT 1");
+  res.json({ status: "ok" });
+});
+```
+
+### Good
+
+```ts
+import { Pool } from "pg";
+const pool = new Pool();
+
+export async function transfer() {
+  const client = await pool.connect();
+  let rollbackFailed = false;
+  try {
+    await client.query("BEGIN");
+    await client.query("COMMIT");
+  } catch (err) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      rollbackFailed = true;
+    }
+    throw err;
+  } finally {
+    client.release(rollbackFailed);
+  }
+}
+
+app.get("/health", (_req, res) => {
+  res.json({ status: "ok" });
+});
+app.get("/ready", async (_req, res) => {
+  await pool.query("SELECT 1");
+  res.json({ status: "ready" });
+});
+```
+
+<a id="sec-001"></a>
+
+## SEC-001 — Require constant-time comparisons for secrets and MACs
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `security.timingSafeHelper`, `tiers.static`, `rules.SEC-001`, `ignore`
+- **Docs URL:** `docs/rules.md#sec-001`
+
+Flags `===`/`!==`/`==`/`!=` comparisons on secret, HMAC, signature, or digest values in crypto/webhook contexts, and flags direct `timingSafeEqual(...)` calls lacking a `.byteLength`/`.length` pre-check (or outside `security.timingSafeHelper` when configured).
+
+### Remediation
+
+Use constant-time comparison (`crypto.timingSafeEqual` with an explicit `.byteLength`/`.length` pre-check or a centralized `security.timingSafeHelper`) instead of `===`/`!==` when comparing secrets, HMACs, signatures, or digests.
+
+### Bad
+
+```ts
+import { createHmac, timingSafeEqual } from "node:crypto";
+export function verifyWebhook(payload: string, signature: string, secret: string): boolean {
+  const expectedSignature = createHmac("sha256", secret).update(payload).digest("hex");
+  return signature === expectedSignature;
+}
+export function unsafeEqual(a: Buffer, b: Buffer): boolean {
+  return timingSafeEqual(a, b);
+}
+```
+
+### Good
+
+```ts
+import { createHmac, timingSafeEqual } from "node:crypto";
+export function verifyWebhook(payload: string, signature: string, secret: string): boolean {
+  const expected = Buffer.from(createHmac("sha256", secret).update(payload).digest("hex"));
+  const provided = Buffer.from(signature);
+  if (expected.byteLength !== provided.byteLength) return false;
+  return timingSafeEqual(expected, provided);
+}
+```
+
+<a id="sec-002"></a>
+
+## SEC-002 — Require explicit redirect safety on credential-bearing fetch() calls
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.SEC-002`, `ignore`
+- **Docs URL:** `docs/rules.md#sec-002`
+
+Flags outbound `fetch()` / `fetchImpl()` calls sending credential or auth headers (`Authorization`, `Cookie`, `X-API-Key`, `X-*-Token`, etc.) without `redirect: "error"` or `redirect: "manual"` (and always flags explicit `redirect: "follow"`). Exempts relative path URL literals starting with `"/"`.
+
+### Remediation
+
+Set `redirect: "error"` (or `redirect: "manual"` with explicit origin validation) on outbound `fetch()` calls that send credentials or auth headers, so HTTP 3xx redirects cannot leak secrets cross-origin.
+
+### Bad
+
+```ts
+export async function fetchPartner(url: string, apiKey: string) {
+  return fetch(url, {
+    headers: { Authorization: `Bearer ${apiKey}` },
+  });
+}
+```
+
+### Good
+
+```ts
+export async function fetchPartner(url: string, apiKey: string) {
+  return fetch(url, {
+    headers: { Authorization: `Bearer ${apiKey}` },
+    redirect: "error",
+  });
+}
+```
+
+<a id="sec-003"></a>
+
+## SEC-003 — Disallow secrets in browser storage and direct document.cookie writes
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `security.forbiddenStorageKeyPattern`, `tiers.static`, `rules.SEC-003`, `ignore`
+- **Docs URL:** `docs/rules.md#sec-003`
+
+Flags `localStorage` and `sessionStorage` writes storing auth/secret keys or values (plus keys matching `security.forbiddenStorageKeyPattern`), and flags direct `document.cookie = ...` writes in client code.
+
+### Remediation
+
+Store authentication tokens and session credentials in server-issued `HttpOnly`, `Secure`, `SameSite` cookies rather than `localStorage`/`sessionStorage`, and avoid direct client-side `document.cookie` writes.
+
+### Bad
+
+```ts
+localStorage.setItem("access_token", token);
+sessionStorage["refreshToken"] = refresh;
+document.cookie = `session=${sid}; path=/`;
+```
+
+### Good
+
+```ts
+localStorage.setItem("theme", "dark");
+localStorage.setItem("sidebar-collapsed", "true");
+const existingCookies = document.cookie;
+```
+
+<a id="sec-004"></a>
+
+## SEC-004 — Prevent open redirects (CWE-601) and protocol-relative bypasses
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.SEC-004`, `ignore`
+- **Docs URL:** `docs/rules.md#sec-004`
+
+Flags unvalidated query/search-param values passed directly to client or server redirect sinks (`router.push`, `window.location`, `redirect`, `res.redirect`, `reply.redirect`, `c.redirect`), and flags naive `startsWith("/")` redirect checks that do not reject `"//"` protocol-relative URLs.
+
+### Remediation
+
+Validate untrusted redirect targets before navigating: allow only same-origin paths verified with both `target.startsWith("/")` and `!target.startsWith("//")` (and `!target.startsWith("/\\")`), or parse with `new URL(target, baseOrigin)` and assert `parsed.origin === baseOrigin`.
+
+### Bad
+
+```ts
+export function onLogin(searchParams: URLSearchParams, router: { push(url: string): void }) {
+  const next = searchParams.get("next") ?? "/";
+  router.push(next);
+}
+export function naiveGuard(next: string): string {
+  return next.startsWith("/") ? next : "/";
+}
+```
+
+### Good
+
+```ts
+export function onLogin(searchParams: URLSearchParams, router: { push(url: string): void }) {
+  const raw = searchParams.get("next") ?? "/";
+  const safeNext = raw.startsWith("/") && !raw.startsWith("//") ? raw : "/";
+  router.push(safeNext);
+}
+```
+
+<a id="sec-005"></a>
+
+## SEC-005 — Enforce secure server-side cookie flags and RFC 6265bis prefixes
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.SEC-005`, `ignore`
+- **Docs URL:** `docs/rules.md#sec-005`
+
+Flags insecure server cookie options across Express, Fastify, Next.js, Hono, and `cookie.serialize`: `sameSite: "none"` without `secure`, RFC 6265bis `__Host-` / `__Secure-` prefix violations, and auth/session/step-up cookies missing `httpOnly` or `sameSite` (exempting CSRF double-submit cookies).
+
+### Remediation
+
+Set explicit server cookie security flags: pair `sameSite: "none"` with `secure: true`, satisfy RFC 6265bis prefixes (`__Host-` requires `secure: true`, `path: "/"`, and no `domain`; `__Secure-` requires `secure: true`), and set `httpOnly: true` plus an explicit `sameSite` on auth/session/step-up cookies.
+
+### Bad
+
+```ts
+res.cookie("session_id", token, { httpOnly: false });
+res.cookie("prefs", "1", { sameSite: "none", secure: false });
+res.cookie("__Host-sid", token, { secure: true, domain: "example.com", path: "/app" });
+```
+
+### Good
+
+```ts
+res.cookie("session_id", token, { httpOnly: true, secure: true, sameSite: "lax" });
+res.cookie("__Host-sid", token, { httpOnly: true, secure: true, sameSite: "strict", path: "/" });
+res.cookie("csrf_token", csrf, { httpOnly: false, secure: true, sameSite: "lax" });
+```
+
+<a id="sec-006"></a>
+
+## SEC-006 — Require strict Zod request boundary schemas
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `security.requireStrictZodRequests`, `tiers.static`, `rules.SEC-006`, `ignore`
+- **Docs URL:** `docs/rules.md#sec-006`
+
+Opt-in BOPLA guard (`security.requireStrictZodRequests: true`) that flags exported Zod request boundary schemas (`*RequestSchema`, `*BodySchema`, `*QuerySchema`, `*ParamsSchema`, excluding `*Webhook*`, `*Callback*`, `*OAuth*`, `*Response*`) built with `z.object(...)` unless `.strict()` or `z.strictObject(...)` is used without `.passthrough()`.
+
+### Remediation
+
+Use `z.strictObject({...})` or chain `.strict()` on exported request boundary schemas (and avoid `.passthrough()`) so unexpected properties are rejected at the API boundary.
+
+### Bad
+
+```ts
+import { z } from "zod";
+
+export const CreateUserRequestSchema = z.object({
+  email: z.string().email(),
+  name: z.string(),
+});
+```
+
+### Good
+
+```ts
+import { z } from "zod";
+
+export const CreateUserRequestSchema = z.strictObject({
+  email: z.string().email(),
+  name: z.string(),
+});
+```
+
+<a id="sec-007"></a>
+
+## SEC-007 — Require fail-fast secret environment variables without hardcoded fallbacks
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.SEC-007`, `ignore`
+- **Docs URL:** `docs/rules.md#sec-007`
+
+Flags `process.env.<SECRET>` (`DATABASE_URL`, `REDIS_URL`, `*SECRET*`, `*KEY*`, `*TOKEN*`, `*PASSWORD*`, `*PASSWD*`, etc.) paired with a non-empty fallback string literal via `??` or `||` outside non-production `NODE_ENV` guard branches. Excludes empty-string normalizations (`?? ""`) and public/non-secret variables (`NEXT_PUBLIC_*`, `VITE_*`, `*PUBLISHABLE*`, `*KEY_ID*`, `*PREFIX*`, `*VERSION*`, etc.).
+
+### Remediation
+
+Remove the hardcoded fallback literal for this secret environment variable and fail fast at startup (e.g., throw an error or validate with a schema) when it is missing.
+
+### Bad
+
+```ts
+const jwtSecret = process.env.JWT_SECRET ?? "dev-secret-change-me";
+const dbUrl = process.env.DATABASE_URL || "postgres://localhost:5432/app";
+```
+
+### Good
+
+```ts
+const jwtSecret = process.env.JWT_SECRET;
+if (!jwtSecret) {
+  throw new Error("JWT_SECRET environment variable is required");
+}
+const optionalNormalized = process.env.API_SECRET ?? "";
+```
+
+<a id="sec-008"></a>
+
+## SEC-008 — Guard against secret-scanner suppressions and broad allowlists
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `security.secretCanaryPaths`, `tiers.static`, `rules.SEC-008`, `ignore`
+- **Docs URL:** `docs/rules.md#sec-008`
+
+Flags inline secret-scanner suppressions (`gitleaks:allow`, `pragma: allowlist secret`) outside configured `security.secretCanaryPaths`, commit-SHA entries in `.gitleaksignore`, and overly broad `[allowlist]` / `[[allowlists]]` blocks in `.gitleaks.toml` that define `paths` or `commits` without both `rules`/`ruleIDs` and `regexes`.
+
+### Remediation
+
+Remove secret-scanner suppression comments (or configure deliberate test canary files in `security.secretCanaryPaths`), remove commit-SHA entries from `.gitleaksignore`, and scope `.gitleaks.toml` allowlists with both `rules` and `regexes`.
+
+### Bad
+
+```ts
+const token = "example-placeholder-value"; // gitleaks:allow
+```
+
+### Good
+
+```ts
+const token = process.env.GITHUB_TOKEN;
+if (!token) {
+  throw new Error("GITHUB_TOKEN is required");
+}
+```
+
+<a id="sec-010"></a>
+
+## SEC-010 — Disallow unsanitized DOM XSS sinks
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.SEC-010`, `ignore`
+- **Docs URL:** `docs/rules.md#sec-010`
+
+Flags `dangerouslySetInnerHTML`, `.innerHTML` / `.outerHTML` assignments, and `.insertAdjacentHTML(...)` calls unless the HTML payload is sanitized via `DOMPurify.sanitize(...)` (directly or through a local variable) or cleared with `""`.
+
+### Remediation
+
+Sanitize HTML with `DOMPurify.sanitize(html)` before passing it to `dangerouslySetInnerHTML`, `.innerHTML`, `.outerHTML`, or `.insertAdjacentHTML(...)`, or use safe text rendering (`textContent` / React JSX text).
+
+### Bad
+
+```tsx
+export function Preview({ html }: { html: string }) {
+  return <div dangerouslySetInnerHTML={{ __html: html }} />;
+}
+container.innerHTML = untrustedHtml;
+```
+
+### Good
+
+```tsx
+import DOMPurify from "dompurify";
+
+export function Preview({ html }: { html: string }) {
+  const clean = DOMPurify.sanitize(html);
+  return <div dangerouslySetInnerHTML={{ __html: clean }} />;
+}
+container.innerHTML = "";
+```
+
+<a id="sec-011"></a>
+
+## SEC-011 — Disallow weak/non-AEAD crypto ciphers and dynamic RegExp ReDoS
+
+- **Tier:** `static`
+- **Default severity:** `error`
+- **Config keys:** `tiers.static`, `rules.SEC-011`, `ignore`
+- **Docs URL:** `docs/rules.md#sec-011`
+
+Flags deprecated `createCipher`/`createDecipher` and non-AEAD cipher algorithms (such as `-cbc`, `-ecb`, `rc4`, `des`, `bf-`, `cast5`) in `createCipheriv`/`createDecipheriv` (import-gated on `node:crypto`/`crypto`), as well as dynamic `new RegExp(expr)` / `RegExp(expr)` patterns not escaped with `RegExp.escape(...)` (CWE-1333).
+
+### Remediation
+
+Use authenticated encryption (AEAD) with `createCipheriv`/`createDecipheriv` (e.g., `aes-256-gcm` or `chacha20-poly1305`), and replace dynamic `new RegExp(input)` with a static regex literal or escape dynamic segments with `RegExp.escape(...)`.
+
+### Bad
+
+```ts
+import { createCipheriv } from "node:crypto";
+
+const cipher = createCipheriv("aes-256-cbc", key, iv);
+const matcher = new RegExp(userQuery, "i");
+```
+
+### Good
+
+```ts
+import { createCipheriv } from "node:crypto";
+
+const cipher = createCipheriv("aes-256-gcm", key, iv);
+const matcher = new RegExp(RegExp.escape(userQuery), "i");
 ```
 
 <a id="test-001"></a>
@@ -682,7 +1593,7 @@ const w = new Worker("emails", async (job) => {}, { concurrency: 5 });
 - **Config keys:** `tiers.static`, `rules.TEST-001`, `ignore`
 - **Docs URL:** `docs/rules.md#test-001`
 
-Flags `new Promise((resolve) => setTimeout(resolve, ...))`, `timers/promises` `setTimeout(...)`, and Playwright `waitForTimeout(...)` inside test files. Exempts `vi.useFakeTimers()` and reject/abort timeout harnesses.
+Flags `new Promise((resolve) => setTimeout(resolve, ...))`, `timers/promises` `setTimeout(...)`, and Playwright `waitForTimeout(...)` inside test files. Exempts `vi.useFakeTimers()`, reject/abort timeout harnesses, `Promise.race([...])` timeout caps, and condition-polling loops with conditional early exits.
 
 ### Remediation
 
@@ -747,6 +1658,78 @@ const { rows } = await pool.query("SELECT 1 AS ok");
 expect(rows[0]?.ok).toBe(1);
 ```
 
+<a id="test-003"></a>
+
+## TEST-003 — Enforce Vitest & Playwright test configuration hygiene
+
+- **Tier:** `arch`
+- **Default severity:** `warn`
+- **Config keys:** `tiers.arch`, `rules.TEST-003`, `ignore`
+- **Docs URL:** `docs/rules.md#test-003`
+
+Audits Vitest (`vitest*.config.*`) and Playwright (`playwright*.config.*`) configs: flags `allowOnly: true` and missing mock/env cleanup (`restoreMocks: true` or `mockReset: true`, plus `unstubEnvs: true`) in Vitest (bailing cleanly on `mergeConfig(...)` and `SpreadElement` for missing-property checks), and flags missing/`false` `forbidOnly` and unconditional `trace: "on"`, `video: "on"`, or `screenshot: "on"` in Playwright.
+
+### Remediation
+
+In Vitest configs, disable `allowOnly` and enable `restoreMocks: true` (or `mockReset: true`) together with `unstubEnvs: true`. In Playwright configs, set `forbidOnly: !!process.env.CI` and avoid unconditional `trace: "on"`, `video: "on"`, or `screenshot: "on"` (use `"on-first-retry"`, `"retain-on-failure"`, or `"only-on-failure"`).
+
+### Bad
+
+```ts
+import { defineConfig } from "vitest/config";
+export default defineConfig({
+  test: {
+    allowOnly: true,
+  },
+});
+```
+
+### Good
+
+```ts
+import { defineConfig } from "vitest/config";
+export default defineConfig({
+  test: {
+    restoreMocks: true,
+    unstubEnvs: true,
+  },
+});
+```
+
+<a id="test-004"></a>
+
+## TEST-004 — Disallow mocked first-party APIs in Playwright E2E specs
+
+- **Tier:** `static`
+- **Default severity:** `warn`
+- **Config keys:** `ux.apiPathPrefix`, `tiers.static`, `rules.TEST-004`, `ignore`
+- **Docs URL:** `docs/rules.md#test-004`
+
+Flags Playwright E2E tests that stub first-party API routes (matching `ux.apiPathPrefix`, default `"/api/"`) with 2xx `route.fulfill(...)` responses without `route.fetch()`/`route.continue()` — either on mutation routes (`POST`/`PUT`/`PATCH`/`DELETE` or `201`/`204`) or across `>= 2` mocked first-party API routes in the same spec file. Allows 4xx/5xx fault injection, `route.fetch()`/`route.continue()` passthroughs, and third-party external API mocks.
+
+### Remediation
+
+Run Playwright E2E tests against your real first-party backend instead of stubbing 2xx API responses with `page.route`/`context.route`. Reserve `route.fulfill(...)` on first-party APIs for fault-injection/error testing (4xx/5xx) or third-party external APIs, or use `route.fetch()`/`route.continue()` to observe real responses.
+
+### Bad
+
+```ts
+await page.route("**/api/orders", async (route) => {
+  if (route.request().method() === "POST") {
+    await route.fulfill({ status: 201, json: { id: 'order-1' } });
+  }
+});
+```
+
+### Good
+
+```ts
+// Fault-injection (5xx) and real backend passthrough are allowed:
+await page.route("**/api/orders", (route) =>
+  route.fulfill({ status: 500, json: { error: "boom" } }),
+);
+```
+
 <a id="ts-001"></a>
 
 ## TS-001 — Disallow TypeScript escape hatches
@@ -756,17 +1739,19 @@ expect(rows[0]?.ok).toBe(1);
 - **Config keys:** `tiers.static`, `rules.TS-001`, `ignore`
 - **Docs URL:** `docs/rules.md#ts-001`
 
-Flags `@ts-ignore`, `@ts-expect-error` without a justification comment, and `as any` outside `*.{spec,test}.{ts,tsx,mts,cts}` and `*.d.{ts,mts,cts}`.
+Flags `@ts-ignore`, `@ts-expect-error` without a justification comment, `as any`, double-casts through `unknown` (`as unknown as T` / `<T>(<unknown>x)`), and legacy `<any>x` assertions outside `*.{spec,test}.{ts,tsx,mts,cts}`, `__tests__/**`, and `*.d.{ts,mts,cts}`.
 
 ### Remediation
 
-Replace `as any` with `unknown` and narrow with a type guard. Replace `@ts-ignore` with a proper type fix or a justified `@ts-expect-error -- <reason>`.
+Replace `as any`, `as unknown as T`, and `<any>x` assertions with `unknown` and narrow with a type guard or schema parser. Replace `@ts-ignore` with a proper type fix or a justified `@ts-expect-error -- <reason>`.
 
 ### Bad
 
 ```ts
 // @ts-ignore
 const id = (input as any).id;
+const user = payload as unknown as { id: string };
+const legacy = <any>rawInput;
 
 // @ts-expect-error
 const count: number = "1";
@@ -916,18 +1901,19 @@ Keep Cumulative Layout Shift (CLS) at or below `ux.maxCls` (default 0.1) and giv
 - **Config keys:** `tiers.ux`, `rules.UX-005`, `ux.baseUrl`, `ux.routes`, `ux.viewports`, `ux.apiPathPrefix`, `security.requireCsp`, `security.allowUnsafeInlineScript`, `security.requireHsts`
 - **Docs URL:** `docs/rules.md#ux-005`
 
-Verifies live document security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options` or CSP `frame-ancestors`, `Referrer-Policy`, HSTS on HTTPS or `security.requireHsts`, strict CSP with effective `script-src` checks) and ensures observed `ux.apiPathPrefix` `< 400` responses set `Cache-Control: no-store` without `public` (RFC 9111).
+Verifies live document security headers (`X-Content-Type-Options: nosniff`, `X-Frame-Options` or CSP `frame-ancestors`, `Referrer-Policy`, HSTS on HTTPS or `security.requireHsts`, strict CSP with effective `script-src` checks, per-request CSP nonce rotation across dual-viewport navigations, and absence of leaked `x-nonce` response headers), checks that 404 error probe responses preserve core security headers, and ensures observed `ux.apiPathPrefix` `< 400` responses set `Cache-Control: no-store` without `public` (RFC 9111).
 
 ### Remediation
 
-Send `X-Content-Type-Options: nosniff`, clickjacking protection (`X-Frame-Options` or CSP `frame-ancestors`), a safe `Referrer-Policy`, HSTS on HTTPS origins, a strict CSP (`default-src`, `object-src 'none'`, no `'unsafe-inline'`/`'unsafe-eval'` on effective `script-src`), and `Cache-Control: no-store` (without `public`) on API responses.
+Send `X-Content-Type-Options: nosniff`, clickjacking protection (`X-Frame-Options` or CSP `frame-ancestors`), a safe `Referrer-Policy`, HSTS on HTTPS origins, a strict CSP (`default-src`, `object-src 'none'`, no `'unsafe-inline'`/`'unsafe-eval'` on effective `script-src`, fresh per-request CSP nonces with no `x-nonce` response header leak), matching core security headers on 404 error responses, and `Cache-Control: no-store` (without `public`) on API responses.
 
 ### Bad
 
 ```http
 HTTP/1.1 200 OK
-Content-Security-Policy: default-src 'self' 'unsafe-inline' 'unsafe-eval'
-# Missing X-Content-Type-Options, Referrer-Policy, and API Cache-Control: no-store
+Content-Security-Policy: default-src 'self' 'unsafe-inline' 'unsafe-eval'; script-src 'nonce-static-123'
+x-nonce: static-123
+# Missing X-Content-Type-Options, Referrer-Policy, 404 error headers, and API Cache-Control: no-store
 ```
 
 ### Good
@@ -937,7 +1923,140 @@ HTTP/1.1 200 OK
 X-Content-Type-Options: nosniff
 Referrer-Policy: strict-origin-when-cross-origin
 Strict-Transport-Security: max-age=31536000; includeSubDomains
-Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'
-# On /api/* responses:
+Content-Security-Policy: default-src 'self'; script-src 'self' 'nonce-<fresh-per-request>'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'
+# Same core security headers on 404 error responses, no x-nonce response header, and on /api/* responses:
 Cache-Control: no-store
+```
+
+<a id="ux-006"></a>
+
+## UX-006 — Enforce live WCAG 2.2 A/AA accessibility and landmark/heading hygiene
+
+- **Tier:** `ux`
+- **Default severity:** `error`
+- **Config keys:** `tiers.ux`, `rules.UX-006`, `ux.baseUrl`, `ux.routes`, `ux.viewports`
+- **Docs URL:** `docs/rules.md#ux-006`
+
+Audits live rendered pages for deterministic accessibility hygiene (`<html lang>`, visible `<main>` landmark, at most one visible `<h1>`, and accessible names on interactive controls) and reports WCAG 2.2 A/AA `axe-core` violations when `axe-core` is installed.
+
+### Remediation
+
+Set `<html lang="en">` (or the appropriate BCP 47 tag), wrap primary page content in a single visible `<main>` landmark, render at most one visible `<h1>` heading per page, give every interactive control an accessible name (`textContent`, `aria-label`, `aria-labelledby`, or associated `<label>`), and resolve any WCAG 2.2 A/AA `axe-core` violations.
+
+### Bad
+
+```html
+<html>
+  <body>
+    <h1>Dashboard</h1>
+    <h1>Secondary Banner</h1>
+    <button><svg viewBox="0 0 24 24"></svg></button>
+  </body>
+</html>
+```
+
+### Good
+
+```html
+<html lang="en">
+  <body>
+    <main>
+      <h1>Dashboard</h1>
+      <button aria-label="Close dialog"><svg aria-hidden="true" viewBox="0 0 24 24"></svg></button>
+    </main>
+  </body>
+</html>
+```
+
+<a id="ux-007"></a>
+
+## UX-007 — Avoid missing or blank <Suspense> fallbacks
+
+- **Tier:** `static`
+- **Default severity:** `warn`
+- **Config keys:** `tiers.static`, `rules.UX-007`, `ignore`
+- **Docs URL:** `docs/rules.md#ux-007`
+
+Flags `<Suspense>` boundaries missing a `fallback` prop or using a blank fallback (`null`, `undefined`, `false`, `""`, `<></>`, `<Fragment />`) around UI content on page, layout, or exported component boundaries while exempting headless `null`-returning hook readers (such as Next.js `useSearchParams()` wrappers).
+
+### Remediation
+
+Pass a meaningful loading UI (such as a skeleton, spinner, or layout placeholder) to `<Suspense fallback={...}>` so users do not see a blank flash while async content streams in. Reserve `fallback={null}` strictly for headless `null`-returning hook readers (such as Next.js `useSearchParams()` wrappers).
+
+### Bad
+
+```tsx
+import { Suspense } from 'react';
+
+export default function DashboardPage() {
+  return (
+    <Suspense fallback={null}>
+      <DashboardContent />
+    </Suspense>
+  );
+}
+```
+
+### Good
+
+```tsx
+import { Suspense } from 'react';
+
+export default function DashboardPage() {
+  return (
+    <Suspense fallback={<DashboardSkeleton />}>
+      <DashboardContent />
+    </Suspense>
+  );
+}
+```
+
+<a id="ux-008"></a>
+
+## UX-008 — Require keyboard Escape dismissal and focus restoration on custom modals
+
+- **Tier:** `static`
+- **Default severity:** `warn`
+- **Config keys:** `tiers.static`, `rules.UX-008`, `ignore`
+- **Docs URL:** `docs/rules.md#ux-008`
+
+Flags custom non-`<dialog>` modal elements (`role="dialog"` or `aria-modal="true"`) whose enclosing component lacks keyboard `Escape` dismissal or focus management/restoration. Native `<dialog>` elements and managed modal primitives (Radix, Headless UI, Ariakit, React Aria, MUI, Chakra) are exempt.
+
+### Remediation
+
+Prefer the native HTML `<dialog>` element with `.showModal()` (which handles `Escape` dismissal via the `cancel` event and focus management natively), or add both keyboard `Escape` dismissal (`onKeyDown` / `keydown` listener) and focus management/restoration (`document.activeElement` + `.focus()` on close, or a focus trap) to custom `role="dialog"` / `aria-modal="true"` modals.
+
+### Bad
+
+```tsx
+export function ConfirmModal({ open, onClose }: Props) {
+  if (!open) return null;
+  return (
+    <div role="dialog" aria-modal="true">
+      <p>Confirm action?</p>
+      <button onClick={onClose}>Close</button>
+    </div>
+  );
+}
+```
+
+### Good
+
+```tsx
+export function ConfirmModal({ open, onClose }: Props) {
+  useEffect(() => {
+    if (!open) return;
+    const previousFocus = document.activeElement as HTMLElement | null;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      previousFocus?.focus();
+    };
+  }, [open, onClose]);
+  if (!open) return null;
+  return <div role="dialog" aria-modal="true" autoFocus>...</div>;
+}
 ```

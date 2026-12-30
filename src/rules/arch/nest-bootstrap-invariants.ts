@@ -6,6 +6,7 @@ import {
   getCalleeName,
   getMemberChain,
   getObjectProperty,
+  getPropertyName,
   getStringLiteralValue,
   hasSpreadElement,
   isAstNode,
@@ -35,8 +36,27 @@ import {
 const NEST_001_CODE = "NEST-001";
 const NEST_001_DOCS_URL = formatRuleDocsUrl(NEST_001_CODE);
 
+const DEFAULT_PUBLIC_DECORATORS = [
+  "Public",
+  "IsPublic",
+  "AllowAnonymous",
+  "SkipAuth",
+] as const;
+
+const NEST_ROUTE_DECORATORS = new Set([
+  "Get",
+  "Post",
+  "Put",
+  "Patch",
+  "Delete",
+  "All",
+  "Head",
+  "Options",
+  "Sse",
+]);
+
 export const NEST_001_REMEDIATION =
-  "Ensure every NestJS application enables `app.enableShutdownHooks()`, registers a global strict `ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })` (or custom validation `APP_PIPE`), registers a global exception filter (`useGlobalFilters` or `APP_FILTER`), and registers a global auth guard (`useGlobalGuards` or `APP_GUARD`, unless `nestjs.requireGlobalAuthGuard: false`).";
+  "Ensure every NestJS application enables `app.enableShutdownHooks()`, registers a global strict `ValidationPipe({ whitelist: true, forbidNonWhitelisted: true })` (or custom validation `APP_PIPE`, `nestjs.customValidationDecorators`, or `nestjs.customValidationProviders`), registers a global exception filter (`useGlobalFilters` or `APP_FILTER`), and registers a global auth guard (`useGlobalGuards` or `APP_GUARD`, or per-controller `@UseGuards(...)` with `nestjs.customAuthGuards` plus `nestjs.publicDecorators`/`nestjs.publicControllers`, unless `nestjs.requireGlobalAuthGuard: false`).";
 
 interface NestPackageInfo {
   readonly pkgRelPath: string;
@@ -63,6 +83,29 @@ interface ValidationPipeFinding {
   readonly reason: string;
 }
 
+interface NestScanOptions {
+  readonly customValidationDecorators: ReadonlySet<string>;
+  readonly customValidationProviders: ReadonlySet<string>;
+  readonly customValidationFunctions: ReadonlySet<string>;
+  readonly customAuthGuards: ReadonlySet<string>;
+  readonly publicDecorators: ReadonlySet<string>;
+  readonly publicControllers: readonly string[];
+}
+
+interface RouteHandlerInfo {
+  readonly name: string;
+  readonly line: number;
+  readonly isCovered: boolean;
+}
+
+interface ControllerScanInfo {
+  readonly file: string;
+  readonly line: number;
+  readonly className: string;
+  readonly isClassCovered: boolean;
+  readonly routeHandlers: readonly RouteHandlerInfo[];
+}
+
 interface AppScanResult {
   hasNestFactoryCreate: boolean;
   anchorFile?: string;
@@ -73,6 +116,7 @@ interface AppScanResult {
   nonStrictValidationPipes: ValidationPipeFinding[];
   hasGlobalFilter: boolean;
   hasGlobalGuard: boolean;
+  controllers: ControllerScanInfo[];
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -507,11 +551,351 @@ function getProviderTokenName(valueNode: unknown): string | undefined {
   return undefined;
 }
 
+function normalizeDecoratorName(raw: string): string {
+  return raw.trim().replace(/^@+/, "");
+}
+
+function normalizeNameSet(
+  values: readonly string[] | undefined,
+  stripAt = false,
+): ReadonlySet<string> {
+  const out = new Set<string>();
+  if (values === undefined) {
+    return out;
+  }
+  for (const raw of values) {
+    const normalized = stripAt ? normalizeDecoratorName(raw) : raw.trim();
+    if (normalized.length > 0) {
+      out.add(normalized);
+    }
+  }
+  return out;
+}
+
+function getDecoratorNodes(node: AstNode): readonly AstNode[] {
+  const raw = node["decorators"];
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  return raw.filter(isAstNode);
+}
+
+function getDecoratorName(decoratorNode: AstNode): string | undefined {
+  if (decoratorNode.type !== "Decorator") {
+    return undefined;
+  }
+  const expr = unwrapExpression(decoratorNode["expression"]);
+  if (expr === undefined) {
+    return undefined;
+  }
+  if (expr.type === "CallExpression") {
+    const chain = getMemberChain(expr["callee"]);
+    return chain !== undefined && chain.length > 0
+      ? chain[chain.length - 1]
+      : undefined;
+  }
+  const chain = getMemberChain(expr);
+  return chain !== undefined && chain.length > 0
+    ? chain[chain.length - 1]
+    : undefined;
+}
+
+function getDecoratorArgs(decoratorNode: AstNode): readonly unknown[] {
+  if (decoratorNode.type !== "Decorator") {
+    return [];
+  }
+  const expr = unwrapExpression(decoratorNode["expression"]);
+  if (
+    expr !== undefined &&
+    expr.type === "CallExpression" &&
+    Array.isArray(expr["arguments"])
+  ) {
+    return expr["arguments"];
+  }
+  return [];
+}
+
+function matchesConfiguredReference(
+  rawExpr: unknown,
+  targetNames: ReadonlySet<string>,
+  bindings: ReadonlyMap<string, AstNode>,
+  visited = new Set<string>(),
+): boolean {
+  if (targetNames.size === 0) {
+    return false;
+  }
+  if (isAstNode(rawExpr) && rawExpr.type === "SpreadElement") {
+    return matchesConfiguredReference(
+      rawExpr["argument"],
+      targetNames,
+      bindings,
+      visited,
+    );
+  }
+  const expr = unwrapExpression(rawExpr);
+  if (expr === undefined) {
+    return false;
+  }
+
+  if (expr.type === "ArrayExpression" && Array.isArray(expr["elements"])) {
+    return expr["elements"].some((el) =>
+      matchesConfiguredReference(el, targetNames, bindings, visited),
+    );
+  }
+
+  if (expr.type === "NewExpression" || expr.type === "CallExpression") {
+    const calleeChain = getMemberChain(expr["callee"]);
+    if (
+      calleeChain !== undefined &&
+      calleeChain.length > 0 &&
+      targetNames.has(calleeChain[calleeChain.length - 1] ?? "")
+    ) {
+      return true;
+    }
+  }
+
+  const directChain = getMemberChain(expr);
+  if (directChain !== undefined && directChain.length > 0) {
+    const leaf = directChain[directChain.length - 1] ?? "";
+    if (targetNames.has(leaf)) {
+      return true;
+    }
+    if (
+      expr.type === "Identifier" &&
+      typeof expr["name"] === "string" &&
+      !visited.has(expr["name"])
+    ) {
+      const bound = bindings.get(expr["name"]);
+      if (bound !== undefined) {
+        visited.add(expr["name"]);
+        return matchesConfiguredReference(bound, targetNames, bindings, visited);
+      }
+    }
+  }
+
+  return false;
+}
+
+function subtreeReferencesConfiguredName(
+  root: unknown,
+  targetNames: ReadonlySet<string>,
+  bindings: ReadonlyMap<string, AstNode>,
+): boolean {
+  if (targetNames.size === 0) {
+    return false;
+  }
+  let matched = false;
+  walkAst(root, {
+    enter(inner) {
+      if (matched) {
+        return false;
+      }
+      if (
+        inner.type === "NewExpression" ||
+        inner.type === "Identifier" ||
+        inner.type === "MemberExpression"
+      ) {
+        if (matchesConfiguredReference(inner, targetNames, bindings)) {
+          matched = true;
+          return false;
+        }
+      }
+      return undefined;
+    },
+  });
+  return matched;
+}
+
+function matchesAnyConfiguredGuard(
+  decoratorNode: AstNode,
+  customAuthGuards: ReadonlySet<string>,
+  bindings: ReadonlyMap<string, AstNode>,
+): boolean {
+  if (customAuthGuards.size === 0 || getDecoratorName(decoratorNode) !== "UseGuards") {
+    return false;
+  }
+  const args = getDecoratorArgs(decoratorNode);
+  return args.some((arg) =>
+    matchesConfiguredReference(arg, customAuthGuards, bindings),
+  );
+}
+
+function matchesPublicController(
+  className: string | undefined,
+  relPath: string,
+  publicControllers: readonly string[],
+): boolean {
+  const normalizedRel = toPosixPath(relPath);
+  for (const rawEntry of publicControllers) {
+    const entry = toPosixPath(rawEntry.trim());
+    if (entry.length === 0) {
+      continue;
+    }
+    if (className !== undefined && entry === className) {
+      return true;
+    }
+    if (
+      normalizedRel === entry ||
+      normalizedRel.endsWith(`/${entry}`) ||
+      ((entry.startsWith("/") || entry.startsWith(".")) &&
+        normalizedRel.endsWith(entry))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function inspectModuleDecoratorProviders(
+  decoratorNode: AstNode,
+  bindings: ReadonlyMap<string, AstNode>,
+  options: NestScanOptions,
+  result: AppScanResult,
+): void {
+  if (options.customValidationProviders.size === 0) {
+    return;
+  }
+  const args = getDecoratorArgs(decoratorNode);
+  if (args.length === 0) {
+    return;
+  }
+  const metaObj = resolveIdentifierExpr(args[0], bindings);
+  if (metaObj === undefined || metaObj.type !== "ObjectExpression") {
+    return;
+  }
+  const providersProp = getObjectProperty(metaObj, "providers");
+  if (providersProp === undefined) {
+    return;
+  }
+  const providersArr = resolveIdentifierExpr(providersProp["value"], bindings);
+  if (
+    providersArr === undefined ||
+    providersArr.type !== "ArrayExpression" ||
+    !Array.isArray(providersArr["elements"])
+  ) {
+    return;
+  }
+
+  for (const el of providersArr["elements"]) {
+    if (
+      matchesConfiguredReference(
+        el,
+        options.customValidationProviders,
+        bindings,
+      )
+    ) {
+      result.hasStrictGlobalValidationPipe = true;
+      return;
+    }
+  }
+}
+
+function inspectControllerClass(
+  classNode: AstNode,
+  bindings: ReadonlyMap<string, AstNode>,
+  parsed: ParsedFile,
+  relPath: string,
+  options: NestScanOptions,
+  result: AppScanResult,
+): void {
+  if (options.customAuthGuards.size === 0) {
+    return;
+  }
+  const classDecorators = getDecoratorNodes(classNode);
+  const controllerDec = classDecorators.find(
+    (dec) => getDecoratorName(dec) === "Controller",
+  );
+  if (controllerDec === undefined) {
+    return;
+  }
+
+  const idNode = classNode["id"];
+  const rawClassName =
+    isAstNode(idNode) &&
+    idNode.type === "Identifier" &&
+    typeof idNode["name"] === "string"
+      ? idNode["name"]
+      : undefined;
+  const className = rawClassName ?? "(anonymous controller)";
+  const classStart = typeof classNode.start === "number" ? classNode.start : 0;
+  const classLine = lineNumberFromOffset(parsed.lineStarts, classStart);
+
+  const isPublicByConfig = matchesPublicController(
+    rawClassName,
+    relPath,
+    options.publicControllers,
+  );
+  const isPublicByDecorator = classDecorators.some((dec) => {
+    const name = getDecoratorName(dec);
+    return name !== undefined && options.publicDecorators.has(name);
+  });
+  const isGuardedAtClass = classDecorators.some((dec) =>
+    matchesAnyConfiguredGuard(dec, options.customAuthGuards, bindings),
+  );
+
+  const isClassCovered =
+    isPublicByConfig || isPublicByDecorator || isGuardedAtClass;
+
+  const routeHandlers: RouteHandlerInfo[] = [];
+  const classBody = classNode["body"];
+  const bodyItems =
+    isAstNode(classBody) && Array.isArray(classBody["body"])
+      ? classBody["body"]
+      : [];
+
+  for (const member of bodyItems) {
+    if (!isAstNode(member) || member.type !== "MethodDefinition") {
+      continue;
+    }
+    const methodDecorators = getDecoratorNodes(member);
+    const hasRouteDecorator = methodDecorators.some((dec) => {
+      const name = getDecoratorName(dec);
+      return name !== undefined && NEST_ROUTE_DECORATORS.has(name);
+    });
+    if (!hasRouteDecorator) {
+      continue;
+    }
+
+    const methodName = getPropertyName(member["key"]) ?? "(anonymous)";
+    const keyNode = isAstNode(member["key"]) ? member["key"] : member;
+    const methodOffset =
+      typeof keyNode.start === "number"
+        ? keyNode.start
+        : typeof member.start === "number"
+          ? member.start
+          : classStart;
+    const methodLine = lineNumberFromOffset(parsed.lineStarts, methodOffset);
+
+    const isMethodPublic = methodDecorators.some((dec) => {
+      const name = getDecoratorName(dec);
+      return name !== undefined && options.publicDecorators.has(name);
+    });
+    const isMethodGuarded = methodDecorators.some((dec) =>
+      matchesAnyConfiguredGuard(dec, options.customAuthGuards, bindings),
+    );
+
+    routeHandlers.push({
+      name: methodName,
+      line: methodLine,
+      isCovered: isMethodPublic || isMethodGuarded,
+    });
+  }
+
+  result.controllers.push({
+    file: relPath,
+    line: classLine,
+    className,
+    isClassCovered,
+    routeHandlers,
+  });
+}
+
 function inspectProviderObject(
   objNode: AstNode,
   bindings: ReadonlyMap<string, AstNode>,
   parsed: ParsedFile,
   relPath: string,
+  options: NestScanOptions,
   result: AppScanResult,
 ): void {
   const provideProp = getObjectProperty(objNode, "provide");
@@ -536,6 +920,39 @@ function inspectProviderObject(
 
   if (!hasBinding) {
     return;
+  }
+
+  if (options.customValidationProviders.size > 0) {
+    const matchesCustomValidationProvider =
+      options.customValidationProviders.has(token) ||
+      (useClassProp !== undefined &&
+        matchesConfiguredReference(
+          useClassProp["value"],
+          options.customValidationProviders,
+          bindings,
+        )) ||
+      (useExistingProp !== undefined &&
+        matchesConfiguredReference(
+          useExistingProp["value"],
+          options.customValidationProviders,
+          bindings,
+        )) ||
+      (useValueProp !== undefined &&
+        matchesConfiguredReference(
+          useValueProp["value"],
+          options.customValidationProviders,
+          bindings,
+        )) ||
+      (useFactoryProp !== undefined &&
+        subtreeReferencesConfiguredName(
+          useFactoryProp["value"],
+          options.customValidationProviders,
+          bindings,
+        ));
+
+    if (matchesCustomValidationProvider) {
+      result.hasStrictGlobalValidationPipe = true;
+    }
   }
 
   if (token === "APP_FILTER") {
@@ -606,14 +1023,34 @@ function inspectProviderObject(
 function scanNestFile(
   parsed: ParsedFile,
   relPath: string,
+  options: NestScanOptions,
   result: AppScanResult,
 ): void {
-  const programNode = parsed.program as unknown as AstNode;
+  if (!isAstNode(parsed.program)) {
+    return;
+  }
+  const programNode = parsed.program;
   const bindings = collectLocalConstBindings(programNode);
 
   walkAst(programNode, {
     enter(node) {
-      if (node.type === "CallExpression") {
+      if (node.type === "Decorator") {
+        const decName = getDecoratorName(node);
+        if (
+          decName !== undefined &&
+          options.customValidationDecorators.has(decName)
+        ) {
+          result.hasStrictGlobalValidationPipe = true;
+        }
+        if (decName === "Module") {
+          inspectModuleDecoratorProviders(node, bindings, options, result);
+        }
+      } else if (
+        node.type === "ClassDeclaration" ||
+        node.type === "ClassExpression"
+      ) {
+        inspectControllerClass(node, bindings, parsed, relPath, options, result);
+      } else if (node.type === "CallExpression") {
         const calleeName = getCalleeName(node);
         const chain = getMemberChain(node["callee"]);
         const methodName =
@@ -647,6 +1084,24 @@ function scanNestFile(
           }
         }
 
+        if (
+          methodName === "useGlobalInterceptors" &&
+          args.length > 0 &&
+          options.customValidationProviders.size > 0
+        ) {
+          for (const arg of args) {
+            if (
+              matchesConfiguredReference(
+                arg,
+                options.customValidationProviders,
+                bindings,
+              )
+            ) {
+              result.hasStrictGlobalValidationPipe = true;
+            }
+          }
+        }
+
         if (methodName === "useGlobalFilters" && args.length > 0) {
           result.hasGlobalFilter = true;
         }
@@ -654,8 +1109,18 @@ function scanNestFile(
         if (methodName === "useGlobalGuards" && args.length > 0) {
           result.hasGlobalGuard = true;
         }
+
+        if (
+          options.customValidationFunctions.size > 0 &&
+          ((calleeName !== undefined &&
+            options.customValidationFunctions.has(calleeName)) ||
+            (methodName !== undefined &&
+              options.customValidationFunctions.has(methodName)))
+        ) {
+          result.hasStrictGlobalValidationPipe = true;
+        }
       } else if (node.type === "ObjectExpression") {
-        inspectProviderObject(node, bindings, parsed, relPath, result);
+        inspectProviderObject(node, bindings, parsed, relPath, options, result);
       }
     },
   });
@@ -667,7 +1132,7 @@ export const nestBootstrapInvariantsRule: Rule = {
   defaultSeverity: "error",
   title: "Enforce NestJS bootstrap safety invariants",
   description:
-    "Auto-enabled when `@nestjs/core` is found in any non-ignored `package.json` (or when `nestjs.enabled` is `true`). Scans non-test TypeScript files in each NestJS app's source directory to verify `enableShutdownHooks()`, global strict `ValidationPipe` (`whitelist: true` and `forbidNonWhitelisted: true`) or custom `APP_PIPE`, global exception filter, and global auth guard.",
+    "Auto-enabled when `@nestjs/core` is found in any non-ignored `package.json` (or when `nestjs.enabled` is `true`). Scans non-test TypeScript files in each NestJS app's source directory to verify `enableShutdownHooks()`, global strict `ValidationPipe` (`whitelist: true` and `forbidNonWhitelisted: true`) or custom `APP_PIPE` / `nestjs.customValidationDecorators` / `nestjs.customValidationProviders` / `nestjs.customValidationFunctions`, global exception filter, and global auth guard (or per-controller `@UseGuards(...)` coverage when `nestjs.customAuthGuards` is configured, respecting `nestjs.publicDecorators` and `nestjs.publicControllers`).",
   remediation: NEST_001_REMEDIATION,
   configKeys: [
     "tiers.arch",
@@ -676,6 +1141,12 @@ export const nestBootstrapInvariantsRule: Rule = {
     "nestjs.modulesDir",
     "nestjs.mainFile",
     "nestjs.requireGlobalAuthGuard",
+    "nestjs.customValidationDecorators",
+    "nestjs.customValidationProviders",
+    "nestjs.customValidationFunctions",
+    "nestjs.customAuthGuards",
+    "nestjs.publicDecorators",
+    "nestjs.publicControllers",
     "rules.NEST-001",
     "ignore",
   ],
@@ -717,8 +1188,34 @@ export const nestBootstrapInvariantsRule: Rule = {
     }
 
     const astCache = getAstCache(context);
-    const requireGlobalAuthGuard =
-      context.config.nestjs.requireGlobalAuthGuard ?? true;
+    const nestConfig = context.config.nestjs;
+    const requireGlobalAuthGuard = nestConfig.requireGlobalAuthGuard ?? true;
+
+    const scanOptions: NestScanOptions = {
+      customValidationDecorators: normalizeNameSet(
+        nestConfig.customValidationDecorators,
+        true,
+      ),
+      customValidationProviders: normalizeNameSet(
+        nestConfig.customValidationProviders,
+        false,
+      ),
+      customValidationFunctions: normalizeNameSet(
+        nestConfig.customValidationFunctions,
+        false,
+      ),
+      customAuthGuards: normalizeNameSet(nestConfig.customAuthGuards, false),
+      publicDecorators: normalizeNameSet(
+        nestConfig.publicDecorators ?? DEFAULT_PUBLIC_DECORATORS,
+        true,
+      ),
+      publicControllers: nestConfig.publicControllers ?? [],
+    };
+
+    const guardListLabel = [...scanOptions.customAuthGuards].join(", ");
+    const firstGuardName = [...scanOptions.customAuthGuards][0] ?? "AuthGuard";
+    const firstPublicName = [...scanOptions.publicDecorators][0] ?? "Public";
+
     const violations: Violation[] = [];
 
     for (const { target, requireFactoryIfNotDep } of discovered) {
@@ -730,6 +1227,7 @@ export const nestBootstrapInvariantsRule: Rule = {
         nonStrictValidationPipes: [],
         hasGlobalFilter: false,
         hasGlobalGuard: false,
+        controllers: [],
       };
 
       for (const relPath of target.files) {
@@ -739,7 +1237,7 @@ export const nestBootstrapInvariantsRule: Rule = {
         }
         const parsed = astCache.parseFile(safePath, relPath);
         if (parsed !== null) {
-          scanNestFile(parsed, relPath, scan);
+          scanNestFile(parsed, relPath, scanOptions, scan);
         }
       }
 
@@ -793,7 +1291,7 @@ export const nestBootstrapInvariantsRule: Rule = {
           line: reportLine,
           message:
             "NestJS application is missing a global validation pipe (`useGlobalPipes` or `APP_PIPE`).",
-          fix: "Register `app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }))` or provide a strict `APP_PIPE` in your root module.",
+          fix: "Register `app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }))` or provide a strict `APP_PIPE` (or use/register a configured `nestjs.customValidationDecorators` / `nestjs.customValidationProviders` validator).",
           docsUrl: NEST_001_DOCS_URL,
         });
       }
@@ -812,16 +1310,65 @@ export const nestBootstrapInvariantsRule: Rule = {
       }
 
       if (requireGlobalAuthGuard && !scan.hasGlobalGuard) {
-        violations.push({
-          code: NEST_001_CODE,
-          severity: context.severity,
-          file: reportFile,
-          line: reportLine,
-          message:
-            "NestJS application is missing a global auth guard (`useGlobalGuards` or `APP_GUARD`).",
-          fix: "Register a default-deny auth guard via `app.useGlobalGuards(...)` or `{ provide: APP_GUARD, useClass: ... }` (or set `nestjs.requireGlobalAuthGuard: false` if intentionally opted out).",
-          docsUrl: NEST_001_DOCS_URL,
-        });
+        if (scanOptions.customAuthGuards.size === 0) {
+          violations.push({
+            code: NEST_001_CODE,
+            severity: context.severity,
+            file: reportFile,
+            line: reportLine,
+            message:
+              "NestJS application is missing a global auth guard (`useGlobalGuards` or `APP_GUARD`).",
+            fix: "Register a default-deny auth guard via `app.useGlobalGuards(...)` or `{ provide: APP_GUARD, useClass: ... }` (or configure `nestjs.customAuthGuards` for per-controller guard enforcement, or set `nestjs.requireGlobalAuthGuard: false` if intentionally opted out).",
+            docsUrl: NEST_001_DOCS_URL,
+          });
+        } else {
+          for (const ctrl of scan.controllers) {
+            if (ctrl.isClassCovered) {
+              continue;
+            }
+            if (ctrl.routeHandlers.length === 0) {
+              violations.push({
+                code: NEST_001_CODE,
+                severity: context.severity,
+                file: ctrl.file,
+                line: ctrl.line,
+                message: `NestJS controller \`${ctrl.className}\` is missing an auth guard (\`${guardListLabel}\`) or public decorator.`,
+                fix: `Add \`@UseGuards(${firstGuardName})\` to \`${ctrl.className}\` (or mark it public with \`@${firstPublicName}()\` or \`nestjs.publicControllers\`).`,
+                docsUrl: NEST_001_DOCS_URL,
+              });
+              continue;
+            }
+            const uncoveredHandlers = ctrl.routeHandlers.filter(
+              (handler) => !handler.isCovered,
+            );
+            if (uncoveredHandlers.length === 0) {
+              continue;
+            }
+            if (uncoveredHandlers.length === ctrl.routeHandlers.length) {
+              violations.push({
+                code: NEST_001_CODE,
+                severity: context.severity,
+                file: ctrl.file,
+                line: ctrl.line,
+                message: `NestJS controller \`${ctrl.className}\` is missing an auth guard (\`${guardListLabel}\`) or public decorator on the class or its route handlers.`,
+                fix: `Add \`@UseGuards(${firstGuardName})\` to \`${ctrl.className}\` or each route handler (or mark intentionally public endpoints with \`@${firstPublicName}()\` or \`nestjs.publicControllers\`).`,
+                docsUrl: NEST_001_DOCS_URL,
+              });
+            } else {
+              for (const handler of uncoveredHandlers) {
+                violations.push({
+                  code: NEST_001_CODE,
+                  severity: context.severity,
+                  file: ctrl.file,
+                  line: handler.line,
+                  message: `NestJS route handler \`${ctrl.className}.${handler.name}\` is missing an auth guard (\`${guardListLabel}\`) or public decorator.`,
+                  fix: `Add \`@UseGuards(${firstGuardName})\` or \`@${firstPublicName}()\` to \`${ctrl.className}.${handler.name}\` (or guard the \`${ctrl.className}\` class).`,
+                  docsUrl: NEST_001_DOCS_URL,
+                });
+              }
+            }
+          }
+        }
       }
     }
 

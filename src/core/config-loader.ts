@@ -488,6 +488,8 @@ function validateDatabase(raw: unknown, configPath: string): DatabaseConfig {
       "tenantColumns",
       "rlsExemptTables",
       "financialColumnPattern",
+      "financialColumnIgnore",
+      "rlsForcePolicy",
     ]),
     "database",
     configPath,
@@ -530,6 +532,27 @@ function validateDatabase(raw: unknown, configPath: string): DatabaseConfig {
       `database.financialColumnPattern in ${configPath}`,
     );
   }
+  const financialColumnIgnore = readOptionalStringArray(
+    raw,
+    "financialColumnIgnore",
+    "database",
+    configPath,
+  );
+  const rlsForcePolicy = readOptionalString(
+    raw,
+    "rlsForcePolicy",
+    "database",
+    configPath,
+  );
+  if (
+    rlsForcePolicy !== undefined &&
+    rlsForcePolicy !== "no-force" &&
+    rlsForcePolicy !== "force"
+  ) {
+    throw new RedChalkError(
+      `Invalid value for database.rlsForcePolicy in ${configPath}: expected "no-force" or "force".`,
+    );
+  }
 
   return {
     ...(schemaPath !== undefined ? { schemaPath } : {}),
@@ -540,6 +563,10 @@ function validateDatabase(raw: unknown, configPath: string): DatabaseConfig {
     ...(tenantColumns !== undefined ? { tenantColumns } : {}),
     ...(rlsExemptTables !== undefined ? { rlsExemptTables } : {}),
     ...(financialColumnPattern !== undefined ? { financialColumnPattern } : {}),
+    ...(financialColumnIgnore !== undefined ? { financialColumnIgnore } : {}),
+    ...(rlsForcePolicy === "no-force" || rlsForcePolicy === "force"
+      ? { rlsForcePolicy }
+      : {}),
   };
 }
 
@@ -602,6 +629,14 @@ function validateNestjs(raw: unknown, configPath: string): NestjsConfig {
       "modulesDir",
       "mainFile",
       "requireGlobalAuthGuard",
+      "customValidationDecorators",
+      "customValidationProviders",
+      "customValidationFunctions",
+      "customAuthGuards",
+      "publicDecorators",
+      "publicControllers",
+      "globalAllowedPaths",
+      "maxControllerLines",
     ]),
     "nestjs",
     configPath,
@@ -617,6 +652,55 @@ function validateNestjs(raw: unknown, configPath: string): NestjsConfig {
     "nestjs",
     configPath,
   );
+  const customValidationDecorators = readOptionalStringArray(
+    raw,
+    "customValidationDecorators",
+    "nestjs",
+    configPath,
+  );
+  const customValidationProviders = readOptionalStringArray(
+    raw,
+    "customValidationProviders",
+    "nestjs",
+    configPath,
+  );
+  const customValidationFunctions = readOptionalStringArray(
+    raw,
+    "customValidationFunctions",
+    "nestjs",
+    configPath,
+  );
+  const customAuthGuards = readOptionalStringArray(
+    raw,
+    "customAuthGuards",
+    "nestjs",
+    configPath,
+  );
+  const publicDecorators = readOptionalStringArray(
+    raw,
+    "publicDecorators",
+    "nestjs",
+    configPath,
+  );
+  const publicControllers = readOptionalStringArray(
+    raw,
+    "publicControllers",
+    "nestjs",
+    configPath,
+  );
+  const globalAllowedPaths = readOptionalStringArray(
+    raw,
+    "globalAllowedPaths",
+    "nestjs",
+    configPath,
+  );
+  const maxControllerLines = readOptionalNumber(
+    raw,
+    "maxControllerLines",
+    "nestjs",
+    configPath,
+    { positive: true },
+  );
 
   return {
     ...(enabled !== undefined ? { enabled } : {}),
@@ -624,6 +708,14 @@ function validateNestjs(raw: unknown, configPath: string): NestjsConfig {
     ...(modulesDir !== undefined ? { modulesDir } : {}),
     ...(mainFile !== undefined ? { mainFile } : {}),
     ...(requireGlobalAuthGuard !== undefined ? { requireGlobalAuthGuard } : {}),
+    ...(customValidationDecorators !== undefined ? { customValidationDecorators } : {}),
+    ...(customValidationProviders !== undefined ? { customValidationProviders } : {}),
+    ...(customValidationFunctions !== undefined ? { customValidationFunctions } : {}),
+    ...(customAuthGuards !== undefined ? { customAuthGuards } : {}),
+    ...(publicDecorators !== undefined ? { publicDecorators } : {}),
+    ...(publicControllers !== undefined ? { publicControllers } : {}),
+    ...(globalAllowedPaths !== undefined ? { globalAllowedPaths } : {}),
+    ...(maxControllerLines !== undefined ? { maxControllerLines } : {}),
   };
 }
 
@@ -782,7 +874,15 @@ function validateSecurity(raw: unknown, configPath: string): SecurityConfig {
   }
   assertAllowedKeys(
     raw,
-    new Set(["requireCsp", "allowUnsafeInlineScript", "requireHsts"]),
+    new Set([
+      "requireCsp",
+      "allowUnsafeInlineScript",
+      "requireHsts",
+      "timingSafeHelper",
+      "forbiddenStorageKeyPattern",
+      "requireStrictZodRequests",
+      "secretCanaryPaths",
+    ]),
     "security",
     configPath,
   );
@@ -800,11 +900,47 @@ function validateSecurity(raw: unknown, configPath: string): SecurityConfig {
     "security",
     configPath,
   );
+  const timingSafeHelper = readOptionalString(
+    raw,
+    "timingSafeHelper",
+    "security",
+    configPath,
+  );
+  const forbiddenStorageKeyPattern = readOptionalString(
+    raw,
+    "forbiddenStorageKeyPattern",
+    "security",
+    configPath,
+  );
+  if (forbiddenStorageKeyPattern !== undefined) {
+    compileSafeRegex(
+      forbiddenStorageKeyPattern,
+      `security.forbiddenStorageKeyPattern in ${configPath}`,
+    );
+  }
+  const requireStrictZodRequests = readOptionalBoolean(
+    raw,
+    "requireStrictZodRequests",
+    "security",
+    configPath,
+  );
+  const secretCanaryPaths = readOptionalStringArray(
+    raw,
+    "secretCanaryPaths",
+    "security",
+    configPath,
+  );
 
   return {
     ...(requireCsp !== undefined ? { requireCsp } : {}),
     ...(allowUnsafeInlineScript !== undefined ? { allowUnsafeInlineScript } : {}),
     ...(requireHsts !== undefined ? { requireHsts } : {}),
+    ...(timingSafeHelper !== undefined ? { timingSafeHelper } : {}),
+    ...(forbiddenStorageKeyPattern !== undefined
+      ? { forbiddenStorageKeyPattern }
+      : {}),
+    ...(requireStrictZodRequests !== undefined ? { requireStrictZodRequests } : {}),
+    ...(secretCanaryPaths !== undefined ? { secretCanaryPaths } : {}),
   };
 }
 

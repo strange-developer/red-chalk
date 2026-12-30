@@ -7,6 +7,7 @@ import { RULE_REGISTRY } from "../rules/registry.ts";
 import { AstCache, attachAstCache } from "./ast.ts";
 import { RedChalkError } from "./errors.ts";
 import { getChangedFiles } from "./git.ts";
+import { SuppressionCache } from "./suppression.ts";
 import type {
   CheckResult,
   ResolvedRedChalkConfig,
@@ -315,6 +316,7 @@ export async function runChecks(options: RunChecksOptions): Promise<CheckResult>
   }
 
   const astCache = new AstCache();
+  const suppressionCache = new SuppressionCache(cwd, astCache);
   const changedFiles = changedOnly ? getChangedFiles(cwd) : undefined;
   const violations: Violation[] = [];
   const byRuleEntries: Array<[string, RuleStatsEntry]> = [];
@@ -338,8 +340,13 @@ export async function runChecks(options: RunChecksOptions): Promise<CheckResult>
     let ruleErrors = 0;
     let ruleWarnings = 0;
     for (const violation of ruleViolations) {
-      violations.push({ ...violation, severity });
-      if (severity === "error") {
+      if (suppressionCache.isViolationSuppressed(violation)) {
+        continue;
+      }
+      const effectiveSeverity: Severity =
+        severity === "warn" ? "warn" : violation.severity;
+      violations.push({ ...violation, severity: effectiveSeverity });
+      if (effectiveSeverity === "error") {
         ruleErrors += 1;
       } else {
         ruleWarnings += 1;

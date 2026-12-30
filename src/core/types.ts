@@ -36,6 +36,8 @@ export interface Violation {
   readonly docsUrl: string;
 }
 
+export type RlsForcePolicy = "no-force" | "force";
+
 export interface DatabaseConfig {
   readonly schemaPath?: string;
   readonly migrationsDir?: string;
@@ -43,6 +45,8 @@ export interface DatabaseConfig {
   readonly tenantColumns?: readonly string[];
   readonly rlsExemptTables?: readonly string[];
   readonly financialColumnPattern?: string;
+  readonly financialColumnIgnore?: readonly string[];
+  readonly rlsForcePolicy?: RlsForcePolicy;
 }
 
 export interface QueuesConfig {
@@ -57,6 +61,14 @@ export interface NestjsConfig {
   readonly modulesDir?: string;
   readonly mainFile?: string;
   readonly requireGlobalAuthGuard?: boolean;
+  readonly customValidationDecorators?: readonly string[];
+  readonly customValidationProviders?: readonly string[];
+  readonly customValidationFunctions?: readonly string[];
+  readonly customAuthGuards?: readonly string[];
+  readonly publicDecorators?: readonly string[];
+  readonly publicControllers?: readonly string[];
+  readonly globalAllowedPaths?: readonly string[];
+  readonly maxControllerLines?: number;
 }
 
 export interface UxViewport {
@@ -89,6 +101,10 @@ export interface SecurityConfig {
   readonly requireCsp?: boolean;
   readonly allowUnsafeInlineScript?: boolean;
   readonly requireHsts?: boolean;
+  readonly timingSafeHelper?: string;
+  readonly forbiddenStorageKeyPattern?: string;
+  readonly requireStrictZodRequests?: boolean;
+  readonly secretCanaryPaths?: readonly string[];
 }
 
 export interface FinopsConfig {
@@ -143,6 +159,39 @@ export interface UxFetchedResource {
   readonly headers: Readonly<Record<string, string>>;
 }
 
+export interface UxErrorProbe {
+  readonly url: string;
+  readonly status: number;
+  readonly headers: Readonly<Record<string, string>>;
+}
+
+export interface UxAxeViolation {
+  readonly id: string;
+  readonly impact?: string;
+  readonly description: string;
+  readonly help: string;
+  readonly helpUrl?: string;
+  readonly nodes: readonly {
+    readonly target: readonly string[];
+    readonly html?: string;
+  }[];
+}
+
+export interface UxUnlabeledControl {
+  readonly selector: string;
+  readonly tag: string;
+  readonly role?: string;
+}
+
+export interface UxA11ySnapshot {
+  readonly htmlLang?: string;
+  readonly mainLandmarkCount: number;
+  readonly visibleH1Count: number;
+  readonly unlabeledControls: readonly UxUnlabeledControl[];
+  readonly axeAvailable: boolean;
+  readonly axeViolations: readonly UxAxeViolation[];
+}
+
 export interface UxPageSnapshot {
   readonly route: string;
   readonly url: string;
@@ -160,12 +209,14 @@ export interface UxPageSnapshot {
   readonly manifestHref?: string;
   readonly serviceWorkerScriptUrls: readonly string[];
   readonly cacheEntries: readonly UxCacheEntry[];
+  readonly a11y?: UxA11ySnapshot;
 }
 
 export interface UxRunSnapshot {
   readonly baseUrl: string;
   readonly pages: readonly UxPageSnapshot[];
   readonly pwaResources: readonly UxFetchedResource[];
+  readonly errorProbe?: UxErrorProbe;
 }
 
 export interface RedChalkConfig {

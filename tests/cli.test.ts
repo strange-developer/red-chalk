@@ -108,18 +108,19 @@ describe("red-chalk CLI and docs sync", () => {
 
     const human = runCli(["rules", "--format", "human"], REPO_ROOT);
     expect(human.status).toBe(0);
-    expect(human.stdout).toContain("Registered rules (24):");
+    expect(human.stdout).toContain(`Registered rules (${RULE_REGISTRY.length}):`);
     expect(human.stdout).toContain("TS-001");
+    expect(human.stdout).toContain("PG-006");
 
     const json = runCli(["rules", "--format", "json"], REPO_ROOT);
     expect(json.status).toBe(0);
     const parsed = JSON.parse(json.stdout) as {
       rules: Array<{ code: string; tier: string; docsUrl: string }>;
     };
-    expect(parsed.rules).toHaveLength(24);
-    expect(parsed.rules.filter((r) => r.tier === "static")).toHaveLength(13);
-    expect(parsed.rules.filter((r) => r.tier === "arch")).toHaveLength(5);
-    expect(parsed.rules.filter((r) => r.tier === "ux")).toHaveLength(6);
+    expect(parsed.rules).toHaveLength(52);
+    expect(parsed.rules.filter((r) => r.tier === "static")).toHaveLength(32);
+    expect(parsed.rules.filter((r) => r.tier === "arch")).toHaveLength(13);
+    expect(parsed.rules.filter((r) => r.tier === "ux")).toHaveLength(7);
 
     const ts001 = parsed.rules.find((r) => r.code === "TS-001");
     expect(ts001?.tier).toBe("static");
@@ -262,7 +263,7 @@ describe("red-chalk CLI and docs sync", () => {
         rules: Array<{ code: string }>;
       };
       const codes = parsed.rules.map((r) => r.code);
-      expect(codes).toHaveLength(25);
+      expect(codes).toHaveLength(RULE_REGISTRY.length + 1);
       expect(codes[0]).toBe("LOCAL-001");
       expect(codes).toContain("TS-001");
       expect(codes).toEqual([...codes].sort((a, b) => a.localeCompare(b)));
@@ -290,7 +291,9 @@ describe("red-chalk CLI and docs sync", () => {
         exitCode: number;
       };
       expect(parsed.tier).toBe("all");
-      expect(parsed.rulesRun).toBe(18);
+      expect(parsed.rulesRun).toBe(
+        RULE_REGISTRY.filter((r) => r.tier !== "ux").length,
+      );
       expect(parsed.errorCount).toBe(0);
       expect(parsed.warningCount).toBe(0);
       expect(parsed.exitCode).toBe(0);
@@ -335,6 +338,8 @@ describe("red-chalk CLI and docs sync", () => {
           '    tenantColumns: ["tenant_id", "account_id"],',
           '    rlsExemptTables: ["public.migrations"],',
           '    financialColumnPattern: "(^|_)(amount|price)(_|$)",',
+          '    financialColumnIgnore: ["entry_price", "trades.close_price"],',
+          '    rlsForcePolicy: "no-force",',
           "  },",
           "  queues: {",
           '    provider: "bullmq",',
@@ -345,6 +350,14 @@ describe("red-chalk CLI and docs sync", () => {
           "    enabled: false,",
           '    mainFile: "src/main.ts",',
           "    requireGlobalAuthGuard: false,",
+          '    customValidationDecorators: ["ContractRoute"],',
+          '    customValidationProviders: ["ContractRouteInterceptor"],',
+          '    customValidationFunctions: ["parseS2sSubjectBody"],',
+          '    customAuthGuards: ["SessionGuard", "S2sGuard"],',
+          '    publicDecorators: ["Public"],',
+          '    publicControllers: ["HealthController"],',
+          '    globalAllowedPaths: ["core", "db"],',
+          "    maxControllerLines: 250,",
           "  },",
           "  pwa: {",
           "    enabled: false,",
@@ -358,6 +371,10 @@ describe("red-chalk CLI and docs sync", () => {
           "    requireCsp: true,",
           "    allowUnsafeInlineScript: false,",
           "    requireHsts: true,",
+          '    timingSafeHelper: "safeCompare",',
+          '    forbiddenStorageKeyPattern: "^(?:pii_|ssn)",',
+          "    requireStrictZodRequests: true,",
+          '    secretCanaryPaths: ["tests/canaries"],',
           "  },",
           "  finops: {",
           '    llmClients: ["openai", "@anthropic-ai/sdk"],',
@@ -380,9 +397,26 @@ describe("red-chalk CLI and docs sync", () => {
       expect(loaded.database.financialColumnPattern).toBe(
         "(^|_)(amount|price)(_|$)",
       );
+      expect(loaded.database.financialColumnIgnore).toEqual([
+        "entry_price",
+        "trades.close_price",
+      ]);
+      expect(loaded.database.rlsForcePolicy).toBe("no-force");
       expect(loaded.queues.requireBackoff).toBe(true);
       expect(loaded.nestjs.mainFile).toBe("src/main.ts");
       expect(loaded.nestjs.requireGlobalAuthGuard).toBe(false);
+      expect(loaded.nestjs.customValidationDecorators).toEqual(["ContractRoute"]);
+      expect(loaded.nestjs.customValidationProviders).toEqual([
+        "ContractRouteInterceptor",
+      ]);
+      expect(loaded.nestjs.customValidationFunctions).toEqual([
+        "parseS2sSubjectBody",
+      ]);
+      expect(loaded.nestjs.customAuthGuards).toEqual(["SessionGuard", "S2sGuard"]);
+      expect(loaded.nestjs.publicDecorators).toEqual(["Public"]);
+      expect(loaded.nestjs.publicControllers).toEqual(["HealthController"]);
+      expect(loaded.nestjs.globalAllowedPaths).toEqual(["core", "db"]);
+      expect(loaded.nestjs.maxControllerLines).toBe(250);
       expect(loaded.pwa).toEqual({
         enabled: false,
         manifestPath: "public/manifest.webmanifest",
@@ -395,6 +429,10 @@ describe("red-chalk CLI and docs sync", () => {
         requireCsp: true,
         allowUnsafeInlineScript: false,
         requireHsts: true,
+        timingSafeHelper: "safeCompare",
+        forbiddenStorageKeyPattern: "^(?:pii_|ssn)",
+        requireStrictZodRequests: true,
+        secretCanaryPaths: ["tests/canaries"],
       });
       expect(loaded.finops).toEqual({
         llmClients: ["openai", "@anthropic-ai/sdk"],
@@ -430,6 +468,11 @@ describe("red-chalk CLI and docs sync", () => {
           expectedError: 'Unknown key "tenantColumn" in database',
         },
         {
+          file: "bad-rls-policy.config.ts",
+          source: 'export default { database: { rlsForcePolicy: "always" } };\n',
+          expectedError: "Invalid value for database.rlsForcePolicy",
+        },
+        {
           file: "bad-regex.config.ts",
           source:
             'export default { database: { financialColumnPattern: "[unclosed" } };\n',
@@ -439,6 +482,12 @@ describe("red-chalk CLI and docs sync", () => {
           file: "bad-redos.config.ts",
           source:
             'export default { database: { financialColumnPattern: "(a+)+$" } };\n',
+          expectedError: "nested quantifiers",
+        },
+        {
+          file: "bad-storage-redos.config.ts",
+          source:
+            'export default { security: { forbiddenStorageKeyPattern: "(a+)+$" } };\n',
           expectedError: "nested quantifiers",
         },
       ];
@@ -462,7 +511,7 @@ describe("red-chalk CLI and docs sync", () => {
     expect(actual).toContain("| [TS-001](#ts-001) | `static` | `error` |");
     expect(actual).toContain("```sql");
     expect(actual).toContain("```json");
-    expect(RULE_REGISTRY).toHaveLength(24);
+    expect(RULE_REGISTRY).toHaveLength(52);
     for (const rule of RULE_REGISTRY) {
       expect(actual).toContain(`<a id="${rule.code.toLowerCase()}"></a>`);
     }

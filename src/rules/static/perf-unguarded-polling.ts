@@ -244,6 +244,259 @@ function performsAsyncOrNetworkPolling(
   return isPolling;
 }
 
+function patternBindsIdentifier(pattern: unknown, name: string): boolean {
+  if (!isAstNode(pattern)) {
+    return false;
+  }
+  if (pattern.type === "Identifier") {
+    return pattern["name"] === name;
+  }
+  if (pattern.type === "ArrayPattern") {
+    const elements = pattern["elements"];
+    return (
+      Array.isArray(elements) &&
+      elements.some((el) => patternBindsIdentifier(el, name))
+    );
+  }
+  if (pattern.type === "ObjectPattern") {
+    const properties = pattern["properties"];
+    if (!Array.isArray(properties)) {
+      return false;
+    }
+    for (const prop of properties) {
+      if (!isAstNode(prop)) {
+        continue;
+      }
+      if (prop.type === "Property" && patternBindsIdentifier(prop["value"], name)) {
+        return true;
+      }
+      if (
+        prop.type === "RestElement" &&
+        patternBindsIdentifier(prop["argument"], name)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (pattern.type === "AssignmentPattern") {
+    return patternBindsIdentifier(pattern["left"], name);
+  }
+  if (pattern.type === "RestElement") {
+    return patternBindsIdentifier(pattern["argument"], name);
+  }
+  if (pattern.type === "TSParameterProperty") {
+    return patternBindsIdentifier(pattern["parameter"], name);
+  }
+  return false;
+}
+
+function statementBindsIdentifier(
+  stmt: unknown,
+  name: string,
+  ancestors: readonly AstNode[],
+): boolean {
+  if (!isAstNode(stmt)) {
+    return false;
+  }
+  if (stmt.type === "VariableDeclaration") {
+    const kind = stmt["kind"];
+    const decls = stmt["declarations"];
+    if (!Array.isArray(decls)) {
+      return false;
+    }
+    for (const decl of decls) {
+      if (!isAstNode(decl) || decl.type !== "VariableDeclarator") {
+        continue;
+      }
+      if (kind !== "var" && ancestors.includes(decl)) {
+        continue;
+      }
+      if (patternBindsIdentifier(decl["id"], name)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  if (stmt.type === "FunctionDeclaration" || stmt.type === "ClassDeclaration") {
+    const id = stmt["id"];
+    return isAstNode(id) && id.type === "Identifier" && id["name"] === name;
+  }
+  if (
+    stmt.type === "ExportNamedDeclaration" ||
+    stmt.type === "ExportDefaultDeclaration"
+  ) {
+    return statementBindsIdentifier(stmt["declaration"], name, ancestors);
+  }
+  if (stmt.type === "ImportDeclaration") {
+    if (stmt["importKind"] === "type") {
+      return false;
+    }
+    const specifiers = stmt["specifiers"];
+    if (!Array.isArray(specifiers)) {
+      return false;
+    }
+    for (const spec of specifiers) {
+      if (!isAstNode(spec) || spec["importKind"] === "type") {
+        continue;
+      }
+      if (
+        spec.type === "ImportSpecifier" ||
+        spec.type === "ImportDefaultSpecifier" ||
+        spec.type === "ImportNamespaceSpecifier"
+      ) {
+        const local = spec["local"];
+        if (
+          isAstNode(local) &&
+          local.type === "Identifier" &&
+          local["name"] === name
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+  return false;
+}
+
+function hasHoistedVarBinding(scopeRoot: AstNode, name: string): boolean {
+  let found = false;
+  walkAst(scopeRoot, {
+    enter(cur) {
+      if (found) {
+        return false;
+      }
+      if (
+        cur !== scopeRoot &&
+        (isFunctionNode(cur) || cur.type === "StaticBlock")
+      ) {
+        return false;
+      }
+      if (cur.type === "VariableDeclaration" && cur["kind"] === "var") {
+        const decls = cur["declarations"];
+        if (Array.isArray(decls)) {
+          for (const decl of decls) {
+            if (isAstNode(decl) && patternBindsIdentifier(decl["id"], name)) {
+              found = true;
+              return false;
+            }
+          }
+        }
+      }
+    },
+  });
+  return found;
+}
+
+function isIdentifierShadowed(
+  name: string,
+  ancestors: readonly AstNode[],
+): boolean {
+  for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+    const ancestor = ancestors[i];
+    if (ancestor === undefined) {
+      continue;
+    }
+
+    if (
+      ancestor.type === "BlockStatement" ||
+      ancestor.type === "Program" ||
+      ancestor.type === "StaticBlock" ||
+      ancestor.type === "TSModuleBlock"
+    ) {
+      const body = ancestor["body"];
+      if (Array.isArray(body)) {
+        for (const stmt of body) {
+          if (statementBindsIdentifier(stmt, name, ancestors)) {
+            return true;
+          }
+        }
+      }
+      if (
+        (ancestor.type === "Program" || ancestor.type === "StaticBlock") &&
+        hasHoistedVarBinding(ancestor, name)
+      ) {
+        return true;
+      }
+      continue;
+    }
+
+    if (ancestor.type === "SwitchStatement") {
+      const cases = ancestor["cases"];
+      if (Array.isArray(cases)) {
+        for (const switchCase of cases) {
+          if (!isAstNode(switchCase)) {
+            continue;
+          }
+          const consequent = switchCase["consequent"];
+          if (Array.isArray(consequent)) {
+            for (const stmt of consequent) {
+              if (statementBindsIdentifier(stmt, name, ancestors)) {
+                return true;
+              }
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    if (isFunctionNode(ancestor)) {
+      const id = ancestor["id"];
+      if (isAstNode(id) && id.type === "Identifier" && id["name"] === name) {
+        return true;
+      }
+      const params = ancestor["params"];
+      if (
+        Array.isArray(params) &&
+        params.some((param) => patternBindsIdentifier(param, name))
+      ) {
+        return true;
+      }
+      if (hasHoistedVarBinding(ancestor, name)) {
+        return true;
+      }
+      continue;
+    }
+
+    if (ancestor.type === "CatchClause") {
+      if (patternBindsIdentifier(ancestor["param"], name)) {
+        return true;
+      }
+      continue;
+    }
+
+    if (ancestor.type === "ForStatement") {
+      if (statementBindsIdentifier(ancestor["init"], name, ancestors)) {
+        return true;
+      }
+      continue;
+    }
+
+    if (
+      ancestor.type === "ForInStatement" ||
+      ancestor.type === "ForOfStatement"
+    ) {
+      if (statementBindsIdentifier(ancestor["left"], name, ancestors)) {
+        return true;
+      }
+      continue;
+    }
+
+    if (
+      ancestor.type === "ClassDeclaration" ||
+      ancestor.type === "ClassExpression"
+    ) {
+      const id = ancestor["id"];
+      if (isAstNode(id) && id.type === "Identifier" && id["name"] === name) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function scanFile(
   parsed: ParsedFile,
   relPath: string,
@@ -304,7 +557,17 @@ function scanFile(
         return;
       }
       const chain = getMemberChain(node["callee"]);
-      if (chain === undefined || !SET_INTERVAL_CALLEES.has(chain.join("."))) {
+      if (chain === undefined) {
+        return;
+      }
+      const calleeName = chain.join(".");
+      if (!SET_INTERVAL_CALLEES.has(calleeName)) {
+        return;
+      }
+      if (
+        calleeName === "setInterval" &&
+        isIdentifierShadowed("setInterval", ancestors)
+      ) {
         return;
       }
 

@@ -7,9 +7,12 @@ import {
   getMemberChain,
   getNumericLiteralValue,
   getObjectProperty,
+  getPropertyName,
+  getStringLiteralValue,
   hasRuntimeImport,
   hasSpreadElement,
   isAstNode,
+  isFunctionNode,
   lineNumberFromOffset,
   unwrapExpression,
   walkAst,
@@ -30,8 +33,27 @@ const DOCS_URL = formatRuleDocsUrl(RULE_CODE);
 
 const QUEUE_PACKAGES = ["bullmq", "pg-boss"] as const;
 
+const ERROR_LISTENER_METHODS = new Set(["on", "addListener", "once"]);
+const FLUENT_EMITTER_METHODS = new Set([
+  "on",
+  "addListener",
+  "once",
+  "off",
+  "removeListener",
+  "setMaxListeners",
+]);
+const TRANSPARENT_WRAPPERS = new Set([
+  "ParenthesizedExpression",
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+  "TSTypeAssertion",
+  "AwaitExpression",
+  "ChainExpression",
+]);
+
 export const REL_004_REMEDIATION =
-  "Bound queue retries, backoff, retention, and worker concurrency: for BullMQ set finite `attempts`, `backoff` (when `attempts > 1`), do not set both `removeOnComplete: false` and `removeOnFail: false`, and set `Worker` `concurrency`. For pg-boss bound `retryLimit`, configure `retryBackoff`/`retryDelay`, and pass `batchSize`/`teamSize`/`localConcurrency` to `work()`.";
+  'Bound queue retries, backoff, retention, and worker concurrency/error handling: for BullMQ set finite `attempts`, `backoff` (when `attempts > 1`), bound failed-job retention (do not set `removeOnFail: false`; prefer `{ count: 1000, age: 86400 }` or a positive count over `removeOnFail: true`), set `Worker` `concurrency`, and attach `worker.on("error", ...)`. For pg-boss bound `retryLimit`, configure `retryBackoff`/`retryDelay`, and pass `batchSize`/`teamSize`/`localConcurrency` to `work()`.';
 
 function isUnboundedPositiveInt(node: AstNode | undefined): boolean {
   if (node === undefined) {
@@ -117,6 +139,557 @@ function resolveEffectiveProp(
   return undefined;
 }
 
+function getErrorListenerReceiver(node: AstNode): AstNode | undefined {
+  if (node.type !== "CallExpression") {
+    return undefined;
+  }
+  const callee = unwrapExpression(node["callee"]);
+  if (callee === undefined || callee.type !== "MemberExpression") {
+    return undefined;
+  }
+  const methodName =
+    callee["computed"] === true
+      ? getStringLiteralValue(callee["property"])
+      : getPropertyName(callee["property"]);
+  if (methodName === undefined || !ERROR_LISTENER_METHODS.has(methodName)) {
+    return undefined;
+  }
+  const args = node["arguments"];
+  if (!Array.isArray(args) || args.length < 2) {
+    return undefined;
+  }
+  if (getStringLiteralValue(args[0]) !== "error") {
+    return undefined;
+  }
+  return unwrapExpression(callee["object"]);
+}
+
+function getParamIdentifierName(param: unknown): string | undefined {
+  if (!isAstNode(param)) {
+    return undefined;
+  }
+  if (param.type === "Identifier" && typeof param["name"] === "string") {
+    return param["name"];
+  }
+  if (param.type === "AssignmentPattern") {
+    return getParamIdentifierName(param["left"]);
+  }
+  if (param.type === "TSParameterProperty") {
+    return getParamIdentifierName(param["parameter"]);
+  }
+  return undefined;
+}
+
+function getRootReceiverInfo(expr: AstNode | undefined): {
+  readonly chain: string | undefined;
+  readonly chainedNodes: readonly AstNode[];
+} {
+  const chainedNodes: AstNode[] = [];
+  let cur = unwrapExpression(expr);
+  while (cur !== undefined) {
+    if (cur.type === "NewExpression") {
+      chainedNodes.push(cur);
+      return { chain: undefined, chainedNodes };
+    }
+    if (cur.type === "CallExpression") {
+      chainedNodes.push(cur);
+      const callee = unwrapExpression(cur["callee"]);
+      if (callee !== undefined && callee.type === "MemberExpression") {
+        cur = unwrapExpression(callee["object"]);
+        continue;
+      }
+      return { chain: undefined, chainedNodes };
+    }
+    const chain = getMemberChain(cur);
+    return {
+      chain: chain !== undefined && chain.length > 0 ? chain.join(".") : undefined,
+      chainedNodes,
+    };
+  }
+  return { chain: undefined, chainedNodes };
+}
+
+function getFunctionNameFromAncestors(
+  fnNode: AstNode,
+  ancestors: readonly AstNode[],
+): string | undefined {
+  if (fnNode.type === "FunctionDeclaration") {
+    const id = fnNode["id"];
+    if (isAstNode(id) && id.type === "Identifier" && typeof id["name"] === "string") {
+      return id["name"];
+    }
+  }
+  for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+    const parent = ancestors[i];
+    if (parent === undefined) {
+      continue;
+    }
+    if (TRANSPARENT_WRAPPERS.has(parent.type)) {
+      continue;
+    }
+    if (parent.type === "VariableDeclarator") {
+      const id = parent["id"];
+      if (isAstNode(id) && id.type === "Identifier" && typeof id["name"] === "string") {
+        return id["name"];
+      }
+    }
+    if (parent.type === "MethodDefinition" || parent.type === "PropertyDefinition") {
+      const propName = getPropertyName(parent["key"]);
+      if (propName !== undefined) {
+        return `this.${propName}`;
+      }
+    }
+    break;
+  }
+  return undefined;
+}
+
+function extractBindingKey(
+  targetNode: AstNode,
+  ancestors: readonly AstNode[],
+): string | undefined {
+  let child: AstNode = targetNode;
+  for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+    const parent = ancestors[i];
+    if (parent === undefined) {
+      continue;
+    }
+    if (TRANSPARENT_WRAPPERS.has(parent.type)) {
+      child = parent;
+      continue;
+    }
+    if (
+      parent.type === "MemberExpression" &&
+      parent["object"] === child &&
+      i > 0 &&
+      ancestors[i - 1]?.type === "CallExpression" &&
+      ancestors[i - 1]?.["callee"] === parent
+    ) {
+      const methodName =
+        parent["computed"] === true
+          ? getStringLiteralValue(parent["property"])
+          : getPropertyName(parent["property"]);
+      if (methodName !== undefined && FLUENT_EMITTER_METHODS.has(methodName)) {
+        child = ancestors[i - 1]!;
+        i -= 1;
+        continue;
+      }
+    }
+    if (parent.type === "VariableDeclarator" && parent["init"] !== undefined) {
+      const id = parent["id"];
+      if (isAstNode(id) && id.type === "Identifier" && typeof id["name"] === "string") {
+        return id["name"];
+      }
+    }
+    if (parent.type === "AssignmentExpression" && parent["right"] !== undefined) {
+      const leftChain = getMemberChain(parent["left"]);
+      if (leftChain !== undefined && leftChain.length > 0) {
+        return leftChain.join(".");
+      }
+    }
+    if (parent.type === "PropertyDefinition") {
+      const propName = getPropertyName(parent["key"]);
+      if (propName !== undefined) {
+        return `this.${propName}`;
+      }
+    }
+    if (
+      parent.type === "Property" &&
+      i >= 2 &&
+      ancestors[i - 1]?.type === "ObjectExpression" &&
+      ancestors[i - 2]?.type === "VariableDeclarator"
+    ) {
+      const propName = getPropertyName(parent["key"]);
+      const varId = ancestors[i - 2]?.["id"];
+      if (
+        propName !== undefined &&
+        isAstNode(varId) &&
+        varId.type === "Identifier" &&
+        typeof varId["name"] === "string"
+      ) {
+        return `${varId["name"]}.${propName}`;
+      }
+    }
+    break;
+  }
+  return undefined;
+}
+
+interface ErrorListenerIndex {
+  hasErrorListener(ctorNode: AstNode, ancestors: readonly AstNode[]): boolean;
+}
+
+function buildErrorListenerIndex(parsed: ParsedFile): ErrorListenerIndex {
+  const helperParamIndices = new Map<string, Set<number>>();
+  const helperForwards: Array<{
+    readonly fnName: string;
+    readonly paramIdx: number;
+    readonly calleeName: string;
+    readonly argIdx: number;
+  }> = [];
+
+  walkAst(parsed.program, {
+    enter(node, ancestors) {
+      if (!isFunctionNode(node)) {
+        return;
+      }
+      const fnName = getFunctionNameFromAncestors(node, ancestors);
+      if (fnName === undefined) {
+        return;
+      }
+      const params = node["params"];
+      if (!Array.isArray(params) || params.length === 0) {
+        return;
+      }
+      const paramIndexByName = new Map<string, number>();
+      for (let i = 0; i < params.length; i += 1) {
+        const pName = getParamIdentifierName(params[i]);
+        if (pName !== undefined) {
+          paramIndexByName.set(pName, i);
+        }
+      }
+      if (paramIndexByName.size === 0) {
+        return;
+      }
+      const body = node["body"];
+      if (!isAstNode(body)) {
+        return;
+      }
+      walkAst(body, {
+        enter(inner) {
+          if (inner.type !== "CallExpression") {
+            return;
+          }
+          const receiver = getErrorListenerReceiver(inner);
+          if (receiver !== undefined) {
+            const { chain } = getRootReceiverInfo(receiver);
+            if (chain !== undefined && paramIndexByName.has(chain)) {
+              let set = helperParamIndices.get(fnName);
+              if (set === undefined) {
+                set = new Set<number>();
+                helperParamIndices.set(fnName, set);
+              }
+              set.add(paramIndexByName.get(chain)!);
+            }
+          }
+          const calleeChain = getMemberChain(inner["callee"]);
+          const calleeName = calleeChain !== undefined ? calleeChain.join(".") : undefined;
+          const callArgs = inner["arguments"];
+          if (calleeName !== undefined && Array.isArray(callArgs)) {
+            for (let argIdx = 0; argIdx < callArgs.length; argIdx += 1) {
+              const argExpr = unwrapExpression(callArgs[argIdx]);
+              if (
+                argExpr !== undefined &&
+                argExpr.type === "Identifier" &&
+                typeof argExpr["name"] === "string" &&
+                paramIndexByName.has(argExpr["name"])
+              ) {
+                helperForwards.push({
+                  fnName,
+                  paramIdx: paramIndexByName.get(argExpr["name"])!,
+                  calleeName,
+                  argIdx,
+                });
+              }
+            }
+          }
+        },
+      });
+    },
+  });
+
+  for (let iter = 0; iter < 5; iter += 1) {
+    let changed = false;
+    for (const fwd of helperForwards) {
+      const targetIndices = helperParamIndices.get(fwd.calleeName);
+      if (targetIndices !== undefined && targetIndices.has(fwd.argIdx)) {
+        let set = helperParamIndices.get(fwd.fnName);
+        if (set === undefined) {
+          set = new Set<number>();
+          helperParamIndices.set(fwd.fnName, set);
+        }
+        if (!set.has(fwd.paramIdx)) {
+          set.add(fwd.paramIdx);
+          changed = true;
+        }
+      }
+    }
+    if (!changed) {
+      break;
+    }
+  }
+
+  const targetsWithErrorListener = new Set<string>();
+  const nodesWithErrorListener = new Set<AstNode>();
+  const aliases = new Map<string, Set<string>>();
+  const callsByFnName = new Map<
+    string,
+    Array<{ readonly callNode: AstNode; readonly bindingKey: string | undefined }>
+  >();
+  const returnedVarsByFn = new Map<AstNode, Set<string>>();
+
+  const addAlias = (from: string, to: string): void => {
+    if (from === to) {
+      return;
+    }
+    let set = aliases.get(from);
+    if (set === undefined) {
+      set = new Set<string>();
+      aliases.set(from, set);
+    }
+    set.add(to);
+  };
+
+  const IMPORTED_ERROR_HELPER_PATTERN =
+    /(?:attach|bind|register|add|wire|setup|with)[A-Za-z0-9_]*Error(?:Listener|Handler)s?$/i;
+
+  const arrayContainerByNode = new Map<AstNode, string>();
+
+  const registerArrayElements = (containerKey: string, initNode: unknown): void => {
+    const unwrapped = unwrapExpression(initNode);
+    if (unwrapped === undefined || unwrapped.type !== "ArrayExpression") {
+      return;
+    }
+    const elements = unwrapped["elements"];
+    if (!Array.isArray(elements)) {
+      return;
+    }
+    for (const el of elements) {
+      const elExpr = unwrapExpression(el);
+      if (elExpr !== undefined) {
+        arrayContainerByNode.set(elExpr, containerKey);
+      }
+    }
+  };
+
+  walkAst(parsed.program, {
+    enter(node, ancestors) {
+      if (node.type === "CallExpression") {
+        const receiver = getErrorListenerReceiver(node);
+        if (receiver !== undefined) {
+          const { chain, chainedNodes } = getRootReceiverInfo(receiver);
+          if (chain !== undefined) {
+            targetsWithErrorListener.add(chain);
+          }
+          for (const chained of chainedNodes) {
+            nodesWithErrorListener.add(chained);
+          }
+        }
+
+        // Recognize `this.workers.forEach((w) => ...)` / `.map((w) => ...)` aliasing elements to container
+        const calleeExpr = unwrapExpression(node["callee"]);
+        if (calleeExpr !== undefined && calleeExpr.type === "MemberExpression") {
+          const method = getPropertyName(calleeExpr["property"]);
+          if (method === "forEach" || method === "map") {
+            const objChain = getMemberChain(calleeExpr["object"]);
+            const callArgs = node["arguments"];
+            const cb = Array.isArray(callArgs) ? unwrapExpression(callArgs[0]) : undefined;
+            if (objChain !== undefined && objChain.length > 0 && cb !== undefined && isFunctionNode(cb)) {
+              const cbParams = cb["params"];
+              if (Array.isArray(cbParams) && cbParams.length > 0) {
+                const paramName = getParamIdentifierName(cbParams[0]);
+                if (paramName !== undefined) {
+                  addAlias(objChain.join("."), paramName);
+                }
+              }
+            }
+          }
+        }
+
+        const calleeChain = getMemberChain(node["callee"]);
+        const calleeKey = calleeChain !== undefined ? calleeChain.join(".") : undefined;
+        const calleeLeaf =
+          calleeChain !== undefined && calleeChain.length > 0
+            ? calleeChain[calleeChain.length - 1]
+            : undefined;
+        if (calleeKey !== undefined) {
+          const helperIndices = helperParamIndices.get(calleeKey);
+          const args = node["arguments"];
+          if (helperIndices !== undefined && Array.isArray(args)) {
+            for (const idx of helperIndices) {
+              const arg = unwrapExpression(args[idx]);
+              if (arg !== undefined) {
+                nodesWithErrorListener.add(arg);
+                const argChain = getMemberChain(arg);
+                if (argChain !== undefined && argChain.length > 0) {
+                  targetsWithErrorListener.add(argChain.join("."));
+                }
+              }
+            }
+          } else if (
+            calleeLeaf !== undefined &&
+            IMPORTED_ERROR_HELPER_PATTERN.test(calleeLeaf) &&
+            Array.isArray(args) &&
+            args.length > 0
+          ) {
+            const firstArg = unwrapExpression(args[0]);
+            if (firstArg !== undefined) {
+              nodesWithErrorListener.add(firstArg);
+              const argChain = getMemberChain(firstArg);
+              if (argChain !== undefined && argChain.length > 0) {
+                targetsWithErrorListener.add(argChain.join("."));
+              }
+            }
+          }
+
+          let list = callsByFnName.get(calleeKey);
+          if (list === undefined) {
+            list = [];
+            callsByFnName.set(calleeKey, list);
+          }
+          list.push({
+            callNode: node,
+            bindingKey: extractBindingKey(node, ancestors),
+          });
+        }
+      } else if (node.type === "ForOfStatement") {
+        const rightChain = getMemberChain(node["right"]);
+        if (rightChain !== undefined && rightChain.length > 0) {
+          const left = node["left"];
+          let loopVarName: string | undefined;
+          if (isAstNode(left) && left.type === "VariableDeclaration") {
+            const decls = left["declarations"];
+            if (Array.isArray(decls) && decls.length > 0 && isAstNode(decls[0])) {
+              loopVarName = getParamIdentifierName(decls[0]["id"]);
+            }
+          } else if (isAstNode(left)) {
+            loopVarName = getParamIdentifierName(left);
+          }
+          if (loopVarName !== undefined) {
+            addAlias(rightChain.join("."), loopVarName);
+          }
+        }
+      } else if (node.type === "AssignmentExpression") {
+        const leftChain = getMemberChain(node["left"]);
+        const rightChain = getMemberChain(node["right"]);
+        if (leftChain !== undefined && leftChain.length > 0) {
+          registerArrayElements(leftChain.join("."), node["right"]);
+          if (rightChain !== undefined && rightChain.length > 0) {
+            addAlias(rightChain.join("."), leftChain.join("."));
+          }
+        }
+      } else if (node.type === "VariableDeclarator") {
+        const id = node["id"];
+        const rightChain = getMemberChain(node["init"]);
+        if (
+          isAstNode(id) &&
+          id.type === "Identifier" &&
+          typeof id["name"] === "string"
+        ) {
+          registerArrayElements(id["name"], node["init"]);
+          if (rightChain !== undefined && rightChain.length > 0) {
+            addAlias(rightChain.join("."), id["name"]);
+          }
+        }
+      } else if (node.type === "ReturnStatement") {
+        const argChain = getMemberChain(node["argument"]);
+        if (argChain !== undefined && argChain.length > 0) {
+          for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+            const anc = ancestors[i];
+            if (anc !== undefined && isFunctionNode(anc)) {
+              let set = returnedVarsByFn.get(anc);
+              if (set === undefined) {
+                set = new Set<string>();
+                returnedVarsByFn.set(anc, set);
+              }
+              set.add(argChain.join("."));
+              break;
+            }
+          }
+        }
+      }
+    },
+  });
+
+  const targetHasErrorListener = (target: string): boolean => {
+    const visited = new Set<string>([target]);
+    const queue: string[] = [target];
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      if (targetsWithErrorListener.has(current)) {
+        return true;
+      }
+      const nexts = aliases.get(current);
+      if (nexts !== undefined) {
+        for (const next of nexts) {
+          if (!visited.has(next)) {
+            visited.add(next);
+            queue.push(next);
+          }
+        }
+      }
+    }
+    return false;
+  };
+
+  return {
+    hasErrorListener(ctorNode: AstNode, ancestors: readonly AstNode[]): boolean {
+      if (nodesWithErrorListener.has(ctorNode)) {
+        return true;
+      }
+      const arrayContainer = arrayContainerByNode.get(ctorNode);
+      if (arrayContainer !== undefined && targetHasErrorListener(arrayContainer)) {
+        return true;
+      }
+      const bindingKey = extractBindingKey(ctorNode, ancestors);
+      if (bindingKey !== undefined && targetHasErrorListener(bindingKey)) {
+        return true;
+      }
+
+      let enclosingFnIdx = -1;
+      for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+        const anc = ancestors[i];
+        if (anc !== undefined && isFunctionNode(anc)) {
+          enclosingFnIdx = i;
+          break;
+        }
+      }
+      if (enclosingFnIdx >= 0) {
+        const enclosingFn = ancestors[enclosingFnIdx]!;
+        let isReturned =
+          bindingKey !== undefined && returnedVarsByFn.get(enclosingFn)?.has(bindingKey) === true;
+        if (!isReturned) {
+          for (let i = ancestors.length - 1; i >= enclosingFnIdx; i -= 1) {
+            const parent = ancestors[i];
+            if (parent === undefined || TRANSPARENT_WRAPPERS.has(parent.type)) {
+              continue;
+            }
+            if (
+              parent.type === "ReturnStatement" ||
+              (parent === enclosingFn && parent.type === "ArrowFunctionExpression")
+            ) {
+              isReturned = true;
+            }
+            break;
+          }
+        }
+        if (isReturned) {
+          const fnName = getFunctionNameFromAncestors(
+            enclosingFn,
+            ancestors.slice(0, enclosingFnIdx),
+          );
+          if (fnName !== undefined) {
+            const calls = callsByFnName.get(fnName);
+            if (
+              calls !== undefined &&
+              calls.length > 0 &&
+              calls.every(
+                (call) =>
+                  nodesWithErrorListener.has(call.callNode) ||
+                  (call.bindingKey !== undefined && targetHasErrorListener(call.bindingKey)),
+              )
+            ) {
+              return true;
+            }
+          }
+        }
+      }
+
+      return false;
+    },
+  };
+}
+
 function scanBullmq(
   parsed: ParsedFile,
   relPath: string,
@@ -127,18 +700,29 @@ function scanBullmq(
 ): void {
   const queueClasses = getImportedLocalNames(parsed, ["bullmq"], "Queue");
   const workerClasses = getImportedLocalNames(parsed, ["bullmq"], "Worker");
+  const bullmqNamespaces = new Set([
+    ...getImportedLocalNames(parsed, ["bullmq"], "*"),
+    ...getImportedLocalNames(parsed, ["bullmq"], "default"),
+  ]);
+  const errorListeners = buildErrorListenerIndex(parsed);
   const queueDefaultOpts = new Map<string, AstNode>();
   const queueVars = new Set<string>();
   const queueVarsWithAdd = new Set<string>();
   const queueNewNodes = new Map<string, AstNode>();
   const queueNewNodesAnonymous: AstNode[] = [];
   const fileFallbackDefaults = objectDecls.get("defaultJobOptions");
+  const reportedRemoveOnFailProps = new Set<AstNode>();
 
-  const report = (node: AstNode, message: string, fix: string): void => {
+  const report = (
+    node: AstNode,
+    message: string,
+    fix: string,
+    overrideSeverity?: Severity,
+  ): void => {
     const offset = typeof node.start === "number" ? node.start : 0;
     violations.push({
       code: RULE_CODE,
-      severity,
+      severity: overrideSeverity ?? severity,
       file: relPath,
       line: lineNumberFromOffset(parsed.lineStarts, offset),
       message,
@@ -221,14 +805,43 @@ function scanBullmq(
       }
     }
 
-    if (removeCompleteProp !== undefined && removeFailProp !== undefined) {
-      const compVal = getBooleanLiteralValue(removeCompleteProp["value"]);
-      const failVal = getBooleanLiteralValue(removeFailProp["value"]);
-      if (compVal === false && failVal === false) {
+    const compVal =
+      removeCompleteProp !== undefined
+        ? getBooleanLiteralValue(removeCompleteProp["value"])
+        : undefined;
+    const failVal =
+      removeFailProp !== undefined
+        ? getBooleanLiteralValue(removeFailProp["value"])
+        : undefined;
+
+    if (compVal === false && failVal === false) {
+      if (removeFailProp === undefined || !reportedRemoveOnFailProps.has(removeFailProp)) {
+        if (removeFailProp !== undefined) {
+          reportedRemoveOnFailProps.add(removeFailProp);
+        }
         report(
           node,
           `${label} sets both \`removeOnComplete: false\` and \`removeOnFail: false\`, causing unbounded Redis growth.`,
-          "Bound retention with a count/age object or `true` for at least `removeOnComplete` or `removeOnFail`.",
+          "Bound retention with a count/age object (e.g. `removeOnComplete: true, removeOnFail: { count: 1000, age: 86400 }`).",
+        );
+      }
+    } else if (failVal === false && removeFailProp !== undefined) {
+      if (!reportedRemoveOnFailProps.has(removeFailProp)) {
+        reportedRemoveOnFailProps.add(removeFailProp);
+        report(
+          removeFailProp,
+          `${label} sets \`removeOnFail: false\`, causing unbounded failed-job retention in Redis.`,
+          "Bound failed-job retention with `{ count: 1000, age: 86400 }` or a positive count (e.g. `removeOnFail: 100`).",
+        );
+      }
+    } else if (failVal === true && removeFailProp !== undefined) {
+      if (!reportedRemoveOnFailProps.has(removeFailProp)) {
+        reportedRemoveOnFailProps.add(removeFailProp);
+        report(
+          removeFailProp,
+          `${label} sets \`removeOnFail: true\`, silently dropping failed jobs without DLQ retention.`,
+          "Retain recent failed jobs for debugging with `{ count: 1000, age: 86400 }` or a positive count (e.g. `removeOnFail: 100`).",
+          "warn",
         );
       }
     }
@@ -248,7 +861,13 @@ function scanBullmq(
           init.type === "NewExpression"
         ) {
           const chain = getMemberChain(init["callee"]);
-          if (chain !== undefined && chain.length === 1 && queueClasses.has(chain[0] ?? "")) {
+          const isQueueCtor =
+            chain !== undefined &&
+            ((chain.length === 1 && queueClasses.has(chain[0] ?? "")) ||
+              (chain.length === 2 &&
+                bullmqNamespaces.has(chain[0] ?? "") &&
+                chain[1] === "Queue"));
+          if (isQueueCtor) {
             const varName = id["name"];
             queueVars.add(varName);
             queueNewNodes.set(varName, init);
@@ -283,20 +902,24 @@ function scanBullmq(
 
   // Pass 2: validate Queue, add, addBulk, Worker
   walkAst(parsed.program, {
-    enter(node) {
+    enter(node, ancestors) {
       if (node.type === "NewExpression") {
         const chain = getMemberChain(node["callee"]);
-        if (chain === undefined || chain.length !== 1) {
+        if (chain === undefined || chain.length === 0) {
           return;
         }
         const name = chain[0] ?? "";
+        const member = chain[1];
         const args = node["arguments"];
         if (!Array.isArray(args)) {
           return;
         }
 
         // new Queue(...)
-        if (queueClasses.has(name)) {
+        const isQueueCtor =
+          (chain.length === 1 && queueClasses.has(name)) ||
+          (chain.length === 2 && bullmqNamespaces.has(name) && member === "Queue");
+        if (isQueueCtor) {
           const queueOpts =
             args.length >= 2 ? resolveObject(args[1] as AstNode, objectDecls) : undefined;
           if (queueOpts !== undefined && hasSpreadElement(queueOpts)) {
@@ -331,34 +954,41 @@ function scanBullmq(
         }
 
         // new Worker(...)
-        if (workerClasses.has(name)) {
+        const isWorkerCtor =
+          (chain.length === 1 && workerClasses.has(name)) ||
+          (chain.length === 2 && bullmqNamespaces.has(name) && member === "Worker");
+        if (isWorkerCtor) {
           if (args.length < 3) {
             report(
               node,
               "BullMQ `Worker` is missing explicit `concurrency` option.",
               "Pass `{ concurrency: <positive integer> }` as the third argument to `new Worker(...)`.",
             );
-            return;
+          } else {
+            const workerOpts = resolveObject(args[2] as AstNode, objectDecls);
+            if (workerOpts !== undefined && !hasSpreadElement(workerOpts)) {
+              const concurrencyProp = getObjectProperty(workerOpts, "concurrency");
+              if (concurrencyProp === undefined) {
+                report(
+                  node,
+                  "BullMQ `Worker` options literal is missing `concurrency`.",
+                  "Add `concurrency: <positive integer>` to the `Worker` options.",
+                );
+              } else if (isUnboundedPositiveInt(unwrapExpression(concurrencyProp["value"]))) {
+                report(
+                  concurrencyProp,
+                  "BullMQ `Worker` sets unbounded or invalid `concurrency`.",
+                  "Set `concurrency` to a finite positive integer.",
+                );
+              }
+            }
           }
-          const workerOpts = unwrapExpression(args[2]);
-          if (workerOpts === undefined || workerOpts.type !== "ObjectExpression") {
-            return;
-          }
-          if (hasSpreadElement(workerOpts)) {
-            return;
-          }
-          const concurrencyProp = getObjectProperty(workerOpts, "concurrency");
-          if (concurrencyProp === undefined) {
+
+          if (!errorListeners.hasErrorListener(node, ancestors)) {
             report(
               node,
-              "BullMQ `Worker` options literal is missing `concurrency`.",
-              "Add `concurrency: <positive integer>` to the `Worker` options.",
-            );
-          } else if (isUnboundedPositiveInt(unwrapExpression(concurrencyProp["value"]))) {
-            report(
-              concurrencyProp,
-              "BullMQ `Worker` sets unbounded or invalid `concurrency`.",
-              "Set `concurrency` to a finite positive integer.",
+              'BullMQ `Worker` is missing an `.on("error", ...)` listener.',
+              'Attach an error listener (e.g. `worker.on("error", (err) => logger.error(err))`) to prevent unhandled worker errors.',
             );
           }
         }
@@ -623,7 +1253,7 @@ export const relQueueBoundsRule: Rule = {
   defaultSeverity: "error",
   title: "Require bounded retry, backoff, retention, and concurrency on queues",
   description:
-    "Import-gated for `bullmq` and `pg-boss`: flags missing/unbounded job retry `attempts`, missing `backoff` (when `attempts > 1` and `queues.requireBackoff !== false`), simultaneous `removeOnComplete: false` and `removeOnFail: false`, `Worker` missing `concurrency`, and pg-boss unbounded retries or missing `work()` batch/team bounds. Respects `defaultJobOptions` in the same file.",
+    'Import-gated for `bullmq` and `pg-boss`: flags missing/unbounded job retry `attempts`, missing `backoff` (when `attempts > 1` and `queues.requireBackoff !== false`), `removeOnFail: false` (standalone or with `removeOnComplete: false`), warns on `removeOnFail: true` (silent DLQ drop), flags BullMQ `Worker` missing `concurrency` or `.on("error", ...)` listener, and flags pg-boss unbounded retries or missing `work()` batch/team bounds. Respects `defaultJobOptions` in the same file.',
   remediation: REL_004_REMEDIATION,
   configKeys: ["queues.provider", "queues.dir", "queues.requireBackoff", "tiers.static", "rules.REL-004", "ignore"],
   examples: {
@@ -639,10 +1269,11 @@ export const relQueueBoundsRule: Rule = {
       "    attempts: 3,",
       '    backoff: { type: "exponential", delay: 1000 },',
       "    removeOnComplete: true,",
-      "    removeOnFail: 100,",
+      "    removeOnFail: { count: 1000, age: 86400 },",
       "  },",
       "});",
       'const w = new Worker("emails", async (job) => {}, { concurrency: 5 });',
+      'w.on("error", (err) => console.error(err));',
     ].join("\n"),
   },
   docsUrl: DOCS_URL,

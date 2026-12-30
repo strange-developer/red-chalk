@@ -17,8 +17,11 @@ import {
 import {
   DEFAULT_FINANCIAL_COLUMN_PATTERN,
   extractDoBlockStatements,
+  normalizeSqlIdentifier,
+  parseQualifiedName,
   splitSqlStatements,
   tokenizeSql,
+  type NormalizedSqlName,
   type SqlStatement,
   type SqlToken,
 } from "../../core/sql.ts";
@@ -197,9 +200,102 @@ function compileFinancialRegex(pattern: string | undefined): RegExp {
   return compileSafeRegex(raw, "database.financialColumnPattern", "i");
 }
 
+interface FinancialColumnIgnoreMatcher {
+  readonly bareColumns: ReadonlySet<string>;
+  readonly tableColumns: ReadonlySet<string>;
+  readonly qualifiedColumns: ReadonlySet<string>;
+}
+
+function splitIgnoreEntryParts(entry: string): readonly string[] {
+  const parts: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  for (let i = 0; i < entry.length; i += 1) {
+    const ch = entry[i];
+    if (ch === '"') {
+      if (inQuotes && entry[i + 1] === '"') {
+        current += '""';
+        i += 1;
+        continue;
+      }
+      inQuotes = !inQuotes;
+      current += ch;
+      continue;
+    }
+    if (ch === "." && !inQuotes) {
+      parts.push(current);
+      current = "";
+      continue;
+    }
+    current += ch ?? "";
+  }
+  parts.push(current);
+  return parts;
+}
+
+function compileFinancialColumnIgnore(
+  entries: readonly string[] | undefined,
+): FinancialColumnIgnoreMatcher {
+  const bareColumns = new Set<string>();
+  const tableColumns = new Set<string>();
+  const qualifiedColumns = new Set<string>();
+
+  if (entries === undefined) {
+    return { bareColumns, tableColumns, qualifiedColumns };
+  }
+
+  for (const rawEntry of entries) {
+    const trimmed = rawEntry.trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+    const parts = splitIgnoreEntryParts(trimmed)
+      .map((part) => normalizeSqlIdentifier(part).toLowerCase())
+      .filter((part) => part.length > 0);
+    if (parts.length === 1 && parts[0] !== undefined) {
+      bareColumns.add(parts[0]);
+    } else if (parts.length === 2 && parts[0] !== undefined && parts[1] !== undefined) {
+      tableColumns.add(`${parts[0]}.${parts[1]}`);
+    } else if (
+      parts.length === 3 &&
+      parts[0] !== undefined &&
+      parts[1] !== undefined &&
+      parts[2] !== undefined
+    ) {
+      qualifiedColumns.add(`${parts[0]}.${parts[1]}.${parts[2]}`);
+    }
+  }
+
+  return { bareColumns, tableColumns, qualifiedColumns };
+}
+
+function isFinancialColumnIgnored(
+  matcher: FinancialColumnIgnoreMatcher,
+  table: NormalizedSqlName | undefined,
+  colName: string,
+): boolean {
+  const normCol = normalizeSqlIdentifier(colName).toLowerCase();
+  if (matcher.bareColumns.has(normCol)) {
+    return true;
+  }
+  if (table !== undefined) {
+    const normSchema = table.schema.toLowerCase();
+    const normTable = table.name.toLowerCase();
+    if (matcher.tableColumns.has(`${normTable}.${normCol}`)) {
+      return true;
+    }
+    if (matcher.qualifiedColumns.has(`${normSchema}.${normTable}.${normCol}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function checkColumnDefinition(
   itemTokens: readonly SqlToken[],
   financialRegex: RegExp,
+  ignoreMatcher: FinancialColumnIgnoreMatcher,
+  table: NormalizedSqlName | undefined,
   relPath: string,
   severity: Severity,
   out: Violation[],
@@ -212,7 +308,11 @@ function checkColumnDefinition(
     return;
   }
   const colName = tokenIdentValue(first);
-  if (colName === undefined || !financialRegex.test(colName)) {
+  if (
+    colName === undefined ||
+    !financialRegex.test(colName) ||
+    isFinancialColumnIgnored(ignoreMatcher, table, colName)
+  ) {
     return;
   }
   const { typeName, rawType } = parseColumnType(itemTokens, 1);
@@ -285,6 +385,7 @@ function findMonotonicCursorPredicate(tokens: readonly SqlToken[]): string | und
 function inspectSqlStatementForFinancialAndSkipLocked(
   stmt: SqlStatement,
   financialRegex: RegExp,
+  ignoreMatcher: FinancialColumnIgnoreMatcher,
   relPath: string,
   severity: Severity,
   out: Violation[],
@@ -299,6 +400,7 @@ function inspectSqlStatementForFinancialAndSkipLocked(
       inspectSqlStatementForFinancialAndSkipLocked(
         innerStmt,
         financialRegex,
+        ignoreMatcher,
         relPath,
         severity,
         out,
@@ -324,16 +426,24 @@ function inspectSqlStatementForFinancialAndSkipLocked(
       if (isKw(tokens[i], "if") && isKw(tokens[i + 1], "not") && isKw(tokens[i + 2], "exists")) {
         i += 3;
       }
-      // Skip table name (schema.name or name)
-      i += 1;
-      if (isSym(tokens[i], ".")) {
-        i += 2;
+      const parsedTable = parseQualifiedName(tokens, i);
+      if (parsedTable === undefined) {
+        return;
       }
+      i = parsedTable.nextIndex;
       if (isSym(tokens[i], "(")) {
         const close = findMatchingParen(tokens, i);
         if (close !== -1) {
           for (const item of splitTopLevelCommas(tokens.slice(i + 1, close))) {
-            checkColumnDefinition(item, financialRegex, relPath, severity, out);
+            checkColumnDefinition(
+              item,
+              financialRegex,
+              ignoreMatcher,
+              parsedTable,
+              relPath,
+              severity,
+              out,
+            );
           }
         }
       }
@@ -350,10 +460,11 @@ function inspectSqlStatementForFinancialAndSkipLocked(
     if (isKw(tokens[i], "only")) {
       i += 1;
     }
-    i += 1;
-    if (isSym(tokens[i], ".")) {
-      i += 2;
+    const parsedTable = parseQualifiedName(tokens, i);
+    if (parsedTable === undefined) {
+      return;
     }
+    i = parsedTable.nextIndex;
     for (const action of splitTopLevelCommas(tokens.slice(i))) {
       if (isKw(action[0], "add")) {
         let k = 1;
@@ -363,12 +474,24 @@ function inspectSqlStatementForFinancialAndSkipLocked(
         if (isKw(action[k], "if") && isKw(action[k + 1], "not") && isKw(action[k + 2], "exists")) {
           k += 3;
         }
-        checkColumnDefinition(action.slice(k), financialRegex, relPath, severity, out);
+        checkColumnDefinition(
+          action.slice(k),
+          financialRegex,
+          ignoreMatcher,
+          parsedTable,
+          relPath,
+          severity,
+          out,
+        );
       } else if (isKw(action[0], "alter")) {
         let k = isKw(action[1], "column") ? 2 : 1;
         const colTok = action[k];
         const colName = tokenIdentValue(colTok);
-        if (colName !== undefined && financialRegex.test(colName)) {
+        if (
+          colName !== undefined &&
+          financialRegex.test(colName) &&
+          !isFinancialColumnIgnored(ignoreMatcher, parsedTable, colName)
+        ) {
           k += 1;
           if (isKw(action[k], "set") && isKw(action[k + 1], "data")) {
             k += 2;
@@ -416,13 +539,16 @@ export function scanPgFinancialAndSkipLockedSql(
   relPath: string,
   severity: Severity,
   financialColumnPattern?: string,
+  financialColumnIgnore?: readonly string[],
 ): readonly Violation[] {
   const financialRegex = compileFinancialRegex(financialColumnPattern);
+  const ignoreMatcher = compileFinancialColumnIgnore(financialColumnIgnore);
   const violations: Violation[] = [];
   for (const stmt of splitSqlStatements(content)) {
     inspectSqlStatementForFinancialAndSkipLocked(
       stmt,
       financialRegex,
+      ignoreMatcher,
       relPath,
       severity,
       violations,
@@ -534,6 +660,7 @@ export const pgFinancialAndSkipLockedRule: Rule = {
     "database.migrationsDir",
     "database.dialect",
     "database.financialColumnPattern",
+    "database.financialColumnIgnore",
     "tiers.static",
     "rules.PG-005",
     "ignore",
@@ -543,6 +670,7 @@ export const pgFinancialAndSkipLockedRule: Rule = {
     bad: [
       "CREATE TABLE invoices (id bigint PRIMARY KEY, amount double precision NOT NULL);",
       "",
+      // red-chalk-ignore PG-005: intentional bad SQL documentation example for PG-005
       "SELECT id, payload FROM outbox WHERE id > $1 ORDER BY id LIMIT 10 FOR UPDATE SKIP LOCKED;",
     ].join("\n"),
     good: [
@@ -574,6 +702,7 @@ export const pgFinancialAndSkipLockedRule: Rule = {
           relPath,
           context.severity,
           context.config.database.financialColumnPattern,
+          context.config.database.financialColumnIgnore,
         ),
       );
     }

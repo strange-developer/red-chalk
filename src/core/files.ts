@@ -9,7 +9,7 @@ const HTML_EXTENSIONS = new Set([".html", ".htm"]);
 
 const DECLARATION_FILE_PATTERN = /\.d\.(ts|mts|cts)$/i;
 const TEST_FILE_PATTERN =
-  /(?:\.(?:spec|test)\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$|(?:^|\/)__tests__\/.*\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$)/i;
+  /(?:\.(?:spec|test|bench)\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$|(?:^|\/)(?:__tests__|tests?|e2e)\/.*\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$|(?:^|\/)[^/]*(?:test-helpers?|test-harness|test-utils|test-fixtures?)\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$)/i;
 const INTEGRATION_TEST_PATTERN =
   /(?:\.integration\.(?:spec|test)\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$|(?:^|\/)(?:tests?|__tests__)\/integration\/.*\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$|(?:^|\/)integration\/.*\.(?:spec|test)\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$)/i;
 const ROLLBACK_SQL_PATTERN =
