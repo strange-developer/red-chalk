@@ -13,6 +13,7 @@ import { relPgRollbackAndHealthRule } from "../src/rules/static/rel-pg-rollback-
 import { relPoolBoundsRule } from "../src/rules/static/rel-pool-bounds.ts";
 import { relQueueBoundsRule } from "../src/rules/static/rel-queue-bounds.ts";
 import { secCryptoAndRedosRule } from "../src/rules/static/sec-crypto-and-redos.ts";
+import { testNoSleepRule } from "../src/rules/static/test-no-sleep.ts";
 import { tsNoEscapeHatchesRule } from "../src/rules/static/ts-no-escape-hatches.ts";
 
 function makeTempProject(files: Record<string, string>): string {
@@ -441,6 +442,71 @@ describe("Candlelight v0.2.0 live smoke-test regressions", () => {
       );
       expect(failing).toHaveLength(1);
       expect(failing[0]?.message).toContain("validation");
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("Bug 8: TEST-001 exempts deadline-bounded condition polling loops and Promise.race timeout caps while still flagging blind sleeps", async () => {
+    const cwd = makeTempProject({
+      "apps/api/src/common/test-helpers.ts": [
+        "export async function waitForCondition(",
+        "  predicate: () => Promise<boolean> | boolean,",
+        "  timeoutMs = 2_000,",
+        "  intervalMs = 15,",
+        "): Promise<boolean> {",
+        "  const deadline = Date.now() + timeoutMs;",
+        "  while (Date.now() <= deadline) {",
+        "    if (await predicate()) {",
+        "      return true;",
+        "    }",
+        "    await new Promise<void>((resolve) => setTimeout(resolve, intervalMs));",
+        "  }",
+        "  return await predicate();",
+        "}",
+      ].join("\n"),
+      "apps/web/e2e/helpers/axe.ts": [
+        "export async function settleFiniteAnimations(finiteFinished: Promise<unknown>[]) {",
+        "  await Promise.race([",
+        "    Promise.all(finiteFinished),",
+        "    new Promise<void>((resolve) => window.setTimeout(resolve, 500)),",
+        "  ]);",
+        "}",
+      ].join("\n"),
+      "apps/api/src/common/bad-sleeps.test.ts": [
+        "export async function blindLoopSleep(deadline: number) {",
+        "  while (Date.now() < deadline) {",
+        "    await new Promise((resolve) => setTimeout(resolve, 100));",
+        "  }",
+        "}",
+        "export async function singleElementRace() {",
+        "  await Promise.race([",
+        "    new Promise((resolve) => setTimeout(resolve, 250)),",
+        "  ]);",
+        "}",
+        "export async function promiseAllSleep(work: Promise<void>) {",
+        "  await Promise.all([",
+        "    work,",
+        "    new Promise((resolve) => setTimeout(resolve, 250)),",
+        "  ]);",
+        "}",
+        "export async function doubleSleepRace() {",
+        "  await Promise.race([",
+        "    new Promise((resolve) => setTimeout(resolve, 100)),",
+        "    new Promise((resolve) => setTimeout(resolve, 200)),",
+        "  ]);",
+        "}",
+      ].join("\n"),
+    });
+
+    try {
+      const violations = await testNoSleepRule.run(makeContext(cwd));
+      expect(violations.filter((v) => v.file === "apps/api/src/common/test-helpers.ts")).toEqual([]);
+      expect(violations.filter((v) => v.file === "apps/web/e2e/helpers/axe.ts")).toEqual([]);
+      const badViolations = violations.filter(
+        (v) => v.file === "apps/api/src/common/bad-sleeps.test.ts",
+      );
+      expect(badViolations.map((v) => v.line)).toEqual([3, 8, 14, 19, 20]);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

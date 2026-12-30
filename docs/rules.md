@@ -1593,7 +1593,7 @@ const matcher = new RegExp(RegExp.escape(userQuery), "i");
 - **Config keys:** `tiers.static`, `rules.TEST-001`, `ignore`
 - **Docs URL:** `docs/rules.md#test-001`
 
-Flags `new Promise((resolve) => setTimeout(resolve, ...))`, `timers/promises` `setTimeout(...)`, and Playwright `waitForTimeout(...)` inside test files. Exempts `vi.useFakeTimers()` and reject/abort timeout harnesses.
+Flags `new Promise((resolve) => setTimeout(resolve, ...))`, `timers/promises` `setTimeout(...)`, and Playwright `waitForTimeout(...)` inside test files. Exempts `vi.useFakeTimers()`, reject/abort timeout harnesses, `Promise.race([...])` timeout caps, and condition-polling loops with conditional early exits.
 
 ### Remediation
 

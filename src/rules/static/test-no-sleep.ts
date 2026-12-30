@@ -202,6 +202,286 @@ function isWaitForTimeoutCall(node: AstNode): boolean {
   return getPropertyName(callee["property"]) === "waitForTimeout";
 }
 
+const TRANSPARENT_WRAPPERS = new Set([
+  "ParenthesizedExpression",
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSNonNullExpression",
+  "TSTypeAssertion",
+]);
+
+function isTimersPromisesSleepCall(
+  node: AstNode,
+  timersSetTimeoutLocals: ReadonlySet<string>,
+  timersNamespaceLocals: ReadonlySet<string>,
+  timersDefaultLocals: ReadonlySet<string>,
+): boolean {
+  if (node.type !== "CallExpression") {
+    return false;
+  }
+  if (
+    timersSetTimeoutLocals.size === 0 &&
+    timersNamespaceLocals.size === 0 &&
+    timersDefaultLocals.size === 0
+  ) {
+    return false;
+  }
+  const chain = getMemberChain(node["callee"]);
+  if (chain === undefined) {
+    return false;
+  }
+  return (
+    (chain.length === 1 && timersSetTimeoutLocals.has(chain[0] ?? "")) ||
+    (chain.length === 2 &&
+      (timersNamespaceLocals.has(chain[0] ?? "") ||
+        timersDefaultLocals.has(chain[0] ?? "")) &&
+      chain[1] === "setTimeout")
+  );
+}
+
+function isPromiseResolveTimeoutNode(node: AstNode): boolean {
+  if (node.type !== "NewExpression" || getCalleeName(node) !== "Promise") {
+    return false;
+  }
+  const args = node["arguments"];
+  if (!Array.isArray(args) || !isAstNode(args[0])) {
+    return false;
+  }
+  const executor = unwrapExpression(args[0]);
+  if (executor === undefined || !isFunctionNode(executor)) {
+    return false;
+  }
+  const params = executor["params"];
+  if (!Array.isArray(params)) {
+    return false;
+  }
+  const resolveName = getIdentifierParamName(params[0]);
+  const rejectName = getIdentifierParamName(params[1]);
+  if (resolveName === undefined) {
+    return false;
+  }
+  let matched = false;
+  walkAst(executor["body"], {
+    enter(inner) {
+      if (matched) {
+        return false;
+      }
+      if (inner.type !== "CallExpression" || !isSetTimeoutCallee(inner["callee"])) {
+        return undefined;
+      }
+      const timerArgs = inner["arguments"];
+      if (!Array.isArray(timerArgs) || !isAstNode(timerArgs[0])) {
+        return false;
+      }
+      const firstArg = unwrapExpression(timerArgs[0]);
+      if (firstArg === undefined) {
+        return false;
+      }
+      if (callsResolve(firstArg, resolveName) && !callsRejectOrAbort(firstArg, rejectName)) {
+        matched = true;
+      }
+      return false;
+    },
+  });
+  return matched;
+}
+
+function isInsidePromiseRaceTimeoutCap(
+  targetNode: AstNode,
+  ancestors: readonly AstNode[],
+  timersSetTimeoutLocals: ReadonlySet<string>,
+  timersNamespaceLocals: ReadonlySet<string>,
+  timersDefaultLocals: ReadonlySet<string>,
+): boolean {
+  let child: AstNode = targetNode;
+  let arrIdx = -1;
+  for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+    const anc = ancestors[i];
+    if (anc === undefined) {
+      break;
+    }
+    if (TRANSPARENT_WRAPPERS.has(anc.type)) {
+      child = anc;
+      continue;
+    }
+    if (anc.type === "ArrayExpression") {
+      arrIdx = i;
+    }
+    break;
+  }
+  if (arrIdx < 1) {
+    return false;
+  }
+  const arrNode = ancestors[arrIdx];
+  if (arrNode === undefined) {
+    return false;
+  }
+  let callNode: AstNode | undefined;
+  let callArgChild: AstNode = arrNode;
+  for (let i = arrIdx - 1; i >= 0; i -= 1) {
+    const anc = ancestors[i];
+    if (anc === undefined) {
+      break;
+    }
+    if (TRANSPARENT_WRAPPERS.has(anc.type)) {
+      callArgChild = anc;
+      continue;
+    }
+    if (anc.type === "CallExpression") {
+      callNode = anc;
+    }
+    break;
+  }
+  if (callNode === undefined) {
+    return false;
+  }
+  const chain = getMemberChain(callNode["callee"]);
+  const isPromiseRace =
+    chain !== undefined &&
+    ((chain.length === 2 && chain[0] === "Promise" && chain[1] === "race") ||
+      (chain.length === 3 &&
+        chain[0] === "globalThis" &&
+        chain[1] === "Promise" &&
+        chain[2] === "race"));
+  if (!isPromiseRace) {
+    return false;
+  }
+  const callArgs = callNode["arguments"];
+  if (!Array.isArray(callArgs) || callArgs[0] !== callArgChild) {
+    return false;
+  }
+  const elements = arrNode["elements"];
+  if (!Array.isArray(elements) || elements.length < 2) {
+    return false;
+  }
+  return elements.some((el) => {
+    if (el === null || el === child || !isAstNode(el)) {
+      return false;
+    }
+    const unwrapped = unwrapExpression(el);
+    if (unwrapped === undefined) {
+      return false;
+    }
+    return (
+      !isPromiseResolveTimeoutNode(unwrapped) &&
+      !isTimersPromisesSleepCall(
+        unwrapped,
+        timersSetTimeoutLocals,
+        timersNamespaceLocals,
+        timersDefaultLocals,
+      )
+    );
+  });
+}
+
+function containsDirectLoopExit(root: unknown): boolean {
+  if (!isAstNode(root)) {
+    return false;
+  }
+  let found = false;
+  walkAst(root, {
+    enter(node) {
+      if (found) {
+        return false;
+      }
+      if (
+        node !== root &&
+        (isFunctionNode(node) ||
+          node.type === "WhileStatement" ||
+          node.type === "DoWhileStatement" ||
+          node.type === "ForStatement" ||
+          node.type === "ForInStatement" ||
+          node.type === "ForOfStatement" ||
+          node.type === "SwitchStatement")
+      ) {
+        return false;
+      }
+      if (node.type === "ReturnStatement" || node.type === "BreakStatement") {
+        found = true;
+        return false;
+      }
+      return undefined;
+    },
+  });
+  return found;
+}
+
+function isStaticFalsyLiteral(node: unknown): boolean {
+  const expr = unwrapExpression(node);
+  if (expr === undefined || expr.type !== "Literal") {
+    return false;
+  }
+  const value = expr["value"];
+  return value === false || value === 0 || value === "" || value === null;
+}
+
+function loopBodyHasConditionalEarlyExit(body: unknown): boolean {
+  if (!isAstNode(body)) {
+    return false;
+  }
+  let found = false;
+  walkAst(body, {
+    enter(node) {
+      if (found) {
+        return false;
+      }
+      if (
+        node !== body &&
+        (isFunctionNode(node) ||
+          node.type === "WhileStatement" ||
+          node.type === "DoWhileStatement" ||
+          node.type === "ForStatement" ||
+          node.type === "ForInStatement" ||
+          node.type === "ForOfStatement")
+      ) {
+        return false;
+      }
+      if (node.type === "IfStatement") {
+        if (
+          !isStaticFalsyLiteral(node["test"]) &&
+          (containsDirectLoopExit(node["consequent"]) ||
+            containsDirectLoopExit(node["alternate"]))
+        ) {
+          found = true;
+          return false;
+        }
+      } else if (
+        node.type === "TryStatement" &&
+        node["handler"] !== null &&
+        node["handler"] !== undefined &&
+        containsDirectLoopExit(node["block"])
+      ) {
+        found = true;
+        return false;
+      }
+      return undefined;
+    },
+  });
+  return found;
+}
+
+function isInsidePollingLoop(ancestors: readonly AstNode[]): boolean {
+  for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+    const anc = ancestors[i];
+    if (anc === undefined) {
+      continue;
+    }
+    if (isFunctionNode(anc)) {
+      return false;
+    }
+    if (
+      anc.type === "WhileStatement" ||
+      anc.type === "DoWhileStatement" ||
+      anc.type === "ForStatement"
+    ) {
+      if (loopBodyHasConditionalEarlyExit(anc["body"])) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function isInsideRejectOrAbortCallback(ancestors: readonly AstNode[]): boolean {
   for (let i = ancestors.length - 1; i >= 0; i -= 1) {
     const ancestor = ancestors[i];
@@ -281,7 +561,17 @@ export function scanTestNoSleepFile(
     enter(node, ancestors) {
       // 1. new Promise((resolve, ...) => setTimeout(resolve, ...))
       if (node.type === "NewExpression" && getCalleeName(node) === "Promise") {
-        if (hasFakeTimersInScope(ancestors)) {
+        if (
+          hasFakeTimersInScope(ancestors) ||
+          isInsidePollingLoop(ancestors) ||
+          isInsidePromiseRaceTimeoutCap(
+            node,
+            ancestors,
+            timersSetTimeoutLocals,
+            timersNamespaceLocals,
+            timersDefaultLocals,
+          )
+        ) {
           return undefined;
         }
         const args = node["arguments"];
@@ -347,27 +637,29 @@ export function scanTestNoSleepFile(
           return undefined;
         }
 
-        if (timersSetTimeoutLocals.size > 0 || timersNamespaceLocals.size > 0 || timersDefaultLocals.size > 0) {
-          const chain = getMemberChain(node["callee"]);
-          const isTimersPromisesCall =
-            chain !== undefined &&
-            ((chain.length === 1 && timersSetTimeoutLocals.has(chain[0] ?? "")) ||
-              (chain.length === 2 &&
-                (timersNamespaceLocals.has(chain[0] ?? "") ||
-                  timersDefaultLocals.has(chain[0] ?? "")) &&
-                chain[1] === "setTimeout"));
-
-          if (
-            isTimersPromisesCall &&
-            !hasFakeTimersInScope(ancestors) &&
-            !isInsideRejectOrAbortCallback(ancestors)
-          ) {
-            addViolation(
-              typeof node.start === "number" ? node.start : 0,
-              "Disallowed `timers/promises` `setTimeout(...)` sleep in test file.",
-              REMEDIATION_TIMERS_PROMISES,
-            );
-          }
+        if (
+          isTimersPromisesSleepCall(
+            node,
+            timersSetTimeoutLocals,
+            timersNamespaceLocals,
+            timersDefaultLocals,
+          ) &&
+          !hasFakeTimersInScope(ancestors) &&
+          !isInsideRejectOrAbortCallback(ancestors) &&
+          !isInsidePollingLoop(ancestors) &&
+          !isInsidePromiseRaceTimeoutCap(
+            node,
+            ancestors,
+            timersSetTimeoutLocals,
+            timersNamespaceLocals,
+            timersDefaultLocals,
+          )
+        ) {
+          addViolation(
+            typeof node.start === "number" ? node.start : 0,
+            "Disallowed `timers/promises` `setTimeout(...)` sleep in test file.",
+            REMEDIATION_TIMERS_PROMISES,
+          );
         }
       }
 
@@ -384,7 +676,7 @@ export const testNoSleepRule: Rule = {
   defaultSeverity: "error",
   title: "Disallow fixed sleeps in tests",
   description:
-    "Flags `new Promise((resolve) => setTimeout(resolve, ...))`, `timers/promises` `setTimeout(...)`, and Playwright `waitForTimeout(...)` inside test files. Exempts `vi.useFakeTimers()` and reject/abort timeout harnesses.",
+    "Flags `new Promise((resolve) => setTimeout(resolve, ...))`, `timers/promises` `setTimeout(...)`, and Playwright `waitForTimeout(...)` inside test files. Exempts `vi.useFakeTimers()`, reject/abort timeout harnesses, `Promise.race([...])` timeout caps, and condition-polling loops with conditional early exits.",
   remediation:
     "Replace fixed sleeps with deterministic awaits, fake timers (`vi.useFakeTimers()`), or Playwright web-first assertions.",
   configKeys: ["tiers.static", "rules.TEST-001", "ignore"],
